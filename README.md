@@ -1,4 +1,15 @@
-![header](img/logo.png)
+<p align="center">
+  <a href="https://github.com/ocx-lab/OpenComplex2">
+    <img src="img/logo.png" alt="OpenComplex" width="48%" align="middle">
+  </a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://flagos.io/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="img/flagos-dark.svg">
+      <img src="img/flagos-light.svg" alt="FlagOS" width="24%" align="middle">
+    </picture>
+  </a>
+</p>
 
 # OpenComplex2 on FlagOS
 
