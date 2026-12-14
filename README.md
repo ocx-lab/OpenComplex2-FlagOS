@@ -1,12 +1,43 @@
 ![header](img/logo.png)
+
 # OpenComplex2 on FlagOS
 
-For **Ascend 910C**, follow the [Torch-FL setup and inference guide](docs/flagos.md).
-The Python API and CLI accept `device="flagos"` and `--device flagos` respectively.
-With FlagGems enabled, four SP2 groups on one 910C node produced **252.82 samples/h**
-on Short100 and **24.72 samples/h** on Medium15. All 115 raw PDBs matched the
-archived 910C evaluation byte for byte. See the [SP2 results and reproduction
-commands](docs/benchmark.md).
+Run OpenComplex2 inference on **Ascend 910C** with Torch-FL, FlagGems,
+FlagCX and AscendC kernels. The FlagOS implementation runs without installing
+torch-npu and keeps the upstream Python API and CLI.
+
+[Install on 910C](docs/flagos.md) · [Run SP2 inference](docs/flagos.md#predict) · [Reproduce the benchmark](docs/benchmark.md#reproduce)
+
+## SP2 inference performance
+
+Torch-FL with FlagGems completed all 115 predictions in **60.14 minutes**.
+Combined throughput was **54.26% higher than the original H100 CUDA eager
+path** and **8.23% higher than the FlagOS team's optimized torch-npu
+implementation** on 910C.
+
+Throughput is measured in **predictions per hour per eight-card node** after
+warmup. We timed each workload once and added the two wall times for the
+combined result. The last two columns show the change with Torch-FL.
+
+| Workload | H100 CUDA eager | 910C torch-npu | 910C Torch-FL | vs H100 | vs torch-npu |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Short100 | 254.97 | 217.50 | **252.82** | -0.84% | +16.24% |
+| Medium15 | 13.00 | 24.00 | **24.72** | +90.17% | +3.00% |
+| Combined | 74.38 | 106.02 | **114.74** | +54.26% | +8.23% |
+
+H100 led by a small margin on Short100. The combined gain came from
+Medium15, where Torch-FL delivered **1.90×** the H100 throughput. H100 used
+two SP2 groups and assigned whole targets. Both 910C runs used four SP2
+groups across 16 dies and split Medium15 samples across groups. These
+figures include scheduling effects. H100 had lower mean latency per prediction
+on both workloads.
+
+All **115 raw PDB files** matched the optimized torch-npu run byte for byte.
+See the [timings, accuracy scores and benchmark conditions](docs/benchmark.md)
+for all three implementations. Run `python tools/benchmark/throughput.py`
+to rebuild the table from the archived measurements.
+
+## About OpenComplex2
 
 OpenComplex2 ([OC2](https://www.biorxiv.org/content/10.1101/2025.05.01.651643v2)) is a generative foundation model that bridges static structure prediction and dynamic ensemble modeling of biomolecular systems. Unlike traditional structure prediction methods that focus solely on a single conformation, OC2 can efficiently sample thermodynamically relevant conformational ensembles, providing insights into molecular function that static structures alone cannot capture.
 
@@ -27,6 +58,24 @@ OpenComplex2 ([OC2](https://www.biorxiv.org/content/10.1101/2025.05.01.651643v2)
 You need a local copy of `oc2_params.pt`. The checkpoint is distributed separately.
 This development version has no public download link yet. The package never downloads
 weights or submits sequences to a service. You can opt in to local MSA search.
+
+### Ascend 910C
+
+After [building the kernels and installing the package](docs/flagos.md#install-on-the-compute-node),
+run one SP2 group from the repository root with four visible devices.
+
+```bash
+source /usr/local/Ascend/cann/set_env.sh
+source tools/ascend/activate.sh
+ASCEND_RT_VISIBLE_DEVICES=0,1,2,3 torchrun --master-addr=127.0.0.1 --nproc-per-node=4 \
+    -m opencomplex2 --device flagos --sp-size 2 --ckpt oc2_params.pt \
+    --protein ACDEFGHIK:examples/protein.a3m --out-dir outputs/sp2
+```
+
+For Python, pass `device="flagos", sp_size=2` to `oc2.load_model` on each
+rank. The [SP2 example](docs/flagos.md#predict) shows how to save the output
+on rank zero. The [batch runner](tools/benchmark/run.py) runs four groups
+concurrently on a full node.
 
 ### Install for CPU or CUDA
 

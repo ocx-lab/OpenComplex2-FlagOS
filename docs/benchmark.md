@@ -1,66 +1,111 @@
-# 910C SP2 inference benchmark
-
-The reference is the optimized December 14, 2026 single-file 910C evaluation.
-Its inference source came from the December 13 archive and the AscendC kernels
-from `open-complex-hw` at `b711ca7`. The reference used `57aca48` for
-Short100 and `189638a` for the split SP2 Medium15 schedule.
-The candidate uses [the packaged model](flagos.md) and the same checkpoint,
-JSON, A3M, ground truth and per-target seeds. Reference outputs and timings
-are read offline. No reference implementation is imported by the runner.
+# OpenComplex2 SP2 inference on H100 and Ascend 910C
 
 ## Measured results
 
-On December 15, 2026, we ran [the Torch-FL implementation](https://github.com/ocx-lab/OpenComplex2-FlagOS/commit/a5064444b291be6b4f8de5ca90706d99eb05115c)
-with FlagGems enabled on Ascend 910C. Each split used one 16-die node and
-four SP2 groups. The reference columns use the archived SP2 runs described
-above. The last column counts byte-identical raw PDBs.
+The [README throughput table](../README.md#sp2-inference-performance) uses
+one warmed run per workload and implementation. Each run used one eight-card
+node. Elapsed time covers all groups from the common start signal through
+the final synchronized PDB write. The total adds the two wall times.
 
-| Split | Reference s | Torch-FL s | Reference samples/h | Torch-FL samples/h | Throughput gain | Matches |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Short100 | 1655.19 | 1423.92 | 217.50 | 252.82 | 16.24% | 100/100 |
-| Medium15 | 2249.84 | 2184.32 | 24.00 | 24.72 | 3.00% | 15/15 |
-| Combined | 3905.03 | 3608.24 | 106.02 | 114.74 | 8.23% | 115/115 |
+| Implementation | SP2 groups | Short100 (s) | Medium15 (s) | Total (min) | Predictions/h |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| H100 · original CUDA eager | 2 | 1411.96 | 4154.01 | 92.77 | 74.38 |
+| 910C · FlagOS team optimized torch-npu | 4 | 1655.19 | 2249.84 | 65.08 | 106.02 |
+| 910C · Torch-FL with FlagGems | 4 | 1423.92 | 2184.32 | 60.14 | 114.74 |
 
-Each split has one measured run. The combined row sums the two node times.
-Results include all targets and samples in the evaluation. The two runs for
-each split have identical checkpoint, input and ground-truth hashes, sample
-indices, seeds and device assignments. All 115 raw PDBs matched before
-postprocessing. Per-sample lDDT-CA, Cα RMSD and TM-score matched after scoring.
+In this workload, the Torch-FL node finished **32.63 minutes** ahead of H100
+and **4.95 minutes** ahead of optimized torch-npu. H100 finished Short100
+11.96 seconds earlier than Torch-FL. On Medium15, the H100 groups processed
+10 and 5 predictions, while the 910C groups processed 5, 3, 4 and 3.
+Concurrency and load balancing contribute to the node throughput difference.
+
+### Latency and prediction quality
+
+These are means over all timed samples, including the first prediction after
+warmup. Latency measures one prediction on one SP2 group. H100 had lower
+mean latency on both splits.
+
+| Workload | Implementation | Latency (s) | lDDT-CA ↑ | Cα RMSD (Å) ↓ | TM-score ↑ |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Short100 | H100 CUDA eager | 28.16 | 0.81734 | 6.75495 | 0.75949 |
+| Short100 | 910C torch-npu | 61.22 | 0.81449 | 6.93246 | 0.74752 |
+| Short100 | 910C Torch-FL | 54.07 | 0.81449 | 6.93246 | 0.74752 |
+| Medium15 | H100 CUDA eager | 510.06 | 0.76157 | 17.68921 | 0.65016 |
+| Medium15 | 910C torch-npu | 577.50 | 0.74419 | 21.33186 | 0.64680 |
+| Medium15 | 910C Torch-FL | 558.85 | 0.74419 | 21.33186 | 0.64680 |
+
+All three runs used matching checkpoint, JSON, A3M and ground-truth hashes,
+target IDs, sample indices, token counts, symmetries and seeds. The 910C
+runs also used identical device assignments. All 115 raw PDB files and
+all three per-sample scores matched between the two 910C implementations.
+CUDA and Ascend use different random number generators and solver stopping
+rules. The byte-level check applies only to the two 910C runs.
+
+### Baselines and archived measurements
+
+- **H100, December 14, 2026.** The original single-file model's CUDA path
+  ran in eager mode with NCCL and `--no-compile`. The batch harness added
+  timing and warmup around the original algorithm. The archived inference
+  and launcher files match revision `f8a7135` of the single-file evaluation.
+  The CUDA path used the PyTorch
+  L-BFGS solver with ten outer steps and assigned whole targets to groups.
+  The separate `torch.compile` run ended before completing the workload
+  and contributes no timings. See the [H100 sample records](results/h100-sp2.csv)
+  and [batch windows and source hashes](results/h100-sp2.json).
+- **910C torch-npu, December 14, 2026.** The FlagOS team optimized the
+  December 13 single-file implementation using AscendC kernels from
+  `open-complex-hw` at `b711ca7`. The evaluation used torch-npu
+  2.10.0.post2 with CANN 9.0.0, revision `57aca48` for Short100 and
+  `189638a` for the split Medium15 schedule. This is the `reference`
+  column in the paired archives.
+- **910C Torch-FL, December 15, 2026.** We ran [the packaged implementation](https://github.com/ocx-lab/OpenComplex2-FlagOS/commit/a5064444b291be6b4f8de5ca90706d99eb05115c)
+  with FlagGems enabled. Both 910C implementations used the optimized WAVE
+  solver with up to three outer steps and a plateau tolerance of `1e-6`.
+
+Run `python tools/benchmark/throughput.py` from the repository root to
+validate the archived CSV checksums, sample assignments and timing windows
+and print the README table. The script needs only the Python standard
+library. It reads both baselines offline. The H100 input digest covers the
+sorted, comma-separated rows of `checksums.csv`, excluding the header and
+joined with a single newline between rows.
 
 - Short100 has [paired timings, scores and SHA-256 hashes](results/short-sp2.csv)
   and [timing windows, rank counts and kernel launches](results/short-sp2.json).
 - Medium15 has [paired timings, scores and SHA-256 hashes](results/medium-sp2.csv)
   and [timing windows, rank counts and kernel launches](results/medium-sp2.json).
 
+### Torch-FL execution checks
+
 The benchmark verified all 460 timed rank records and 104 warmup records.
 The leaders of the four groups reported FlagGems native launches during
 warmup. The JSON files list each kernel and the groups that executed it.
 
-In both runs, all 16 workers used the CPU build of PyTorch with Torch-FL
-and FlagCX. An external process check found no reference device plugin on
+In both Torch-FL runs, all 16 workers used the CPU build of PyTorch with
+Torch-FL and FlagCX. An external process check found no torch-npu package on
 the Python import path before initialization. At exit it found no file-backed
 Python modules or mapped shared libraries from that plugin. Torch-FL provided
 in-memory compatibility aliases to FlagGems. The `rank_audit` section
 summarizes these checks.
 
-The [installation checks](flagos.md#check-the-installation) passed with
-148 offline tests and a separate four-process SP2 check of the installed
+At the measured revision, the [installation checks](flagos.md#check-the-installation)
+passed with 148 offline tests and a separate four-process SP2 check of the installed
 wheel. On the short test schedule, the CLI, iterator and indexed API agreed
 for both samples, including requests in reverse index order.
 
 ## Workload
 
-| Split | Targets | Tokens | Formal predictions | SP2 warmups |
-| --- | ---: | ---: | ---: | ---: |
-| Short100 | 20 | 134–368 | 100 | 20 |
-| Medium15 | 3 | 793–1023 | 15 | 6 |
+| Split | Targets | Tokens | Timed predictions | H100 warmups | 910C warmups |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Short100 | 20 | 134–368 | 100 | 20 | 20 |
+| Medium15 | 3 | 793–1023 | 15 | 3 | 6 |
 
-One eight-card Ascend 910C node supplies 16 logical devices for each run.
-SP2 runs four independent 2 × 2 grids simultaneously. Each group keeps one model
-per rank resident throughout warmup and timed inference. All cases use five samples, static spread (code 0),
+SP2 uses a 2 × 2 grid of four logical devices per group. One H100 node
+has eight GPUs. One 910C node has 16 dies. Each group keeps one model
+per rank resident throughout warmup and timed inference. All cases use five
+samples, static spread (code 0),
 stride 500 across the 10,000-step schedule and five self-conditioning passes.
 There are 21 noise levels, 105 denoiser passes and 3,360 native attention calls
-per rank per prediction.
+per rank per prediction on the optimized 910C paths.
 
 Warmup records the FlagGems kernels launched by the leader of each group in
 `group_*.flaggems.json`. A group with no recorded launches fails before timing.
@@ -72,8 +117,9 @@ contract so callers can reproduce sample 4 without computing samples 0–3.
 Use the runner for comparisons with the archived predictions.
 
 Each Short100 target stays on the SP2 group with the lowest accumulated sum
-of squared token counts at assignment. For Medium15 the fourth group takes
-prefixes of two targets. This schedule is fixed before timing.
+of squared token counts at assignment. For Medium15 the H100 groups handle
+`1bjt` plus `6hp8`, and `3czj`, respectively. On 910C the fourth group takes
+prefixes of two targets. The assignments are fixed before timing.
 
 | SP2 dies | Medium15 sample indices, inclusive |
 | --- | --- |

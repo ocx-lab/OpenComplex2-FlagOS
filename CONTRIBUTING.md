@@ -1,6 +1,6 @@
 # Contributing to OpenComplex2
 
-Report problems in [GitHub Issues](https://github.com/ocx-lab/OpenComplex2/issues).
+Report problems in [GitHub Issues](https://github.com/ocx-lab/OpenComplex2-FlagOS/issues).
 Include a small reproducible input that you can share, the package revision,
 Python and PyTorch versions, hardware, grid width, seed, sample index, spread
 and inference settings. Keep checkpoints and sensitive inputs out of issues and
@@ -43,6 +43,10 @@ Keep the device, grid, precision, input and weights fixed across comparisons.
 Investigate the first difference and measure repeatability on the same system
 before proposing a numerical tolerance.
 
+For Ascend, follow the [SP2 wheel check](docs/flagos.md#check-the-installation).
+Run `python tools/benchmark/throughput.py` to verify the archived results
+and print the README table without a checkpoint or accelerator.
+
 ## Where to start
 
 * [model.py](src/opencomplex2/model.py) validates requests before the first
@@ -55,6 +59,11 @@ before proposing a numerical tolerance.
   [diffusion.py](src/opencomplex2/diffusion.py) updates ordered pair tiles and
   [parallel.py](src/opencomplex2/parallel.py) implements their communication.
 * [solver.py](src/opencomplex2/solver.py) fits atom coordinates with gradients.
+* [ascend/](src/opencomplex2/ascend/) contains Torch-FL integration, FlagCX
+  collectives, AscendC sources and the distributed solver. The build and
+  environment scripts live in [tools/ascend/](tools/ascend/).
+* [tools/benchmark/](tools/benchmark/) runs the [SP2 evaluation](docs/benchmark.md),
+  scores predictions and checks them against archived results.
   [prediction.py](src/opencomplex2/prediction.py) keeps only CPU results.
   [mmcif.py](src/opencomplex2/mmcif.py) generates the same rows for in-memory
   text and streamed file output.

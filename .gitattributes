@@ -1,0 +1,2 @@
+# The benchmark report verifies the SHA-256 of each CSV before using it.
+docs/results/*.csv text eol=lf

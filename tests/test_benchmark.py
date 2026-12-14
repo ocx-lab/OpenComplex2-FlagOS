@@ -2,12 +2,38 @@
 
 import csv
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
 
 from tools.benchmark.audit import kernel_evidence, validate_rank
 from tools.benchmark.compare import compare
 from tools.benchmark.run import schedule
+from tools.benchmark.throughput import throughput_table, verify_samples
+
+
+def test_readme_throughput_matches_archived_windows():
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+    assert throughput_table() in readme.read_text(encoding="utf-8")
+
+
+def test_h100_archive_requires_matching_samples_and_warmup():
+    batch = dict(samples=1, groups=1, start_ns=0, end_ns=1_000_000_000)
+    sample = dict(target="a", sample="sample_0000.pdb", tokens=3, sym=1, seed=15)
+    pair = dict(sample, reference_pdb_sha256="abc", torch_fl_pdb_sha256="abc")
+    row = dict(
+        sample,
+        includes_startup="0",
+        warmup_samples="1",
+        group=0,
+        start_ns=0,
+        end_ns=batch["end_ns"],
+        elapsed_s=1,
+    )
+    verify_samples([row], [pair], batch)
+    for change in (dict(seed=16), dict(warmup_samples="0"), dict(end_ns=2_000_000_000)):
+        with pytest.raises(ValueError):
+            verify_samples([dict(row, **change)], [pair], batch)
 
 
 def test_medium_assignments_replay_each_prefix_once():
