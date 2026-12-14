@@ -190,6 +190,11 @@ working directory. PyTorch compilation may require a local C++ compiler and
 OpenMP. If those tools are unavailable, pass `compile=False` or `--no-compile`
 to run attention eagerly.
 
+For [Torch-FL on Ascend 910C](flagos.md), use `device="flagos"`. The loader
+selects precompiled AscendC attention by default. Set `online_qkv=False`.
+The chunk size still bounds embedding, MSA, feed-forward and output slices.
+The fused projections use the whole local pair tile.
+
 ### Sequence parallelism
 
 A grid of width S runs one prediction across S² processes. For example, from the

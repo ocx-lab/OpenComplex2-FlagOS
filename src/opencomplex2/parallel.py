@@ -26,19 +26,35 @@ class PairGrid:
         ids = torch.arange(b * size, device=device).clamp_max_(n - 1)
         self.i, self.j = ids[self.rows], ids[self.cols]
 
+    def local_msa(self, msa: torch.Tensor, axis: int) -> torch.Tensor:
+        """Take the contiguous row or column interval, repeating the last token for padding."""
+        interval = self.rows if axis == 0 else self.cols
+        part = msa[:, interval]
+        missing = self.block - part.shape[1]
+        if missing:
+            tail = msa[:, -1:].expand(-1, missing, -1)
+            return torch.cat((part, tail), dim=1)
+        return part.contiguous()
+
     def gather(self, x: torch.Tensor, axis: int, dim: int) -> torch.Tensor:
         if self.mesh is None:
             return x
         x = x.movedim(dim, 0).contiguous()
-        full = x.new_empty((self.block * self.mesh.size(axis), *x.shape[1:]))
-        dist.all_gather_into_tensor(full, x, group=self.mesh.get_group(axis))
+        if x.device.type == "flagos":
+            full = self.mesh.collectives[axis].gather(x)
+        else:
+            full = x.new_empty((self.block * self.mesh.size(axis), *x.shape[1:]))
+            dist.all_gather_into_tensor(full, x, group=self.mesh.get_group(axis))
         return full[: self.n].movedim(0, dim)
 
     def transpose(self, z: torch.Tensor) -> torch.Tensor:
         if self.rank != self.peer:
+            if z.device.type == "flagos":
+                return self.mesh.transpose_pair.exchange(z).transpose(0, 1)
             other = torch.empty_like(z)
             ops = [dist.P2POp(dist.isend, z, self.peer), dist.P2POp(dist.irecv, other, self.peer)]
-            for req in dist.batch_isend_irecv(ops):
+            requests = dist.batch_isend_irecv(ops)
+            for req in requests:
                 req.wait()
             z = other
         return z.transpose(0, 1)
@@ -55,6 +71,16 @@ def setup_grid(device: torch.device, sp_size: int) -> tuple[torch.device, Device
         raise ValueError(
             f"sp_size={sp_size} requires {sp_size**2} processes launched with torchrun."
         )
+    if device.type == "flagos":
+        index = (
+            int(os.environ["LOCAL_RANK"])
+            if world > 1 and "LOCAL_RANK" in os.environ
+            else device.index
+        )
+        if index is None:
+            index = torch.accelerator.current_device_index()
+        torch.accelerator.set_device_index(index)
+        device = torch.device("flagos", index)
     if world == 1:
         return device, None
 
@@ -67,8 +93,23 @@ def setup_grid(device: torch.device, sp_size: int) -> tuple[torch.device, Device
     if not dist.is_initialized():
         if device.type == "cuda":
             dist.init_process_group("nccl", device_id=device)
+        elif device.type == "flagos":
+            dist.init_process_group("flagos")
         else:
             dist.init_process_group("gloo")
+    if device.type == "flagos" and dist.get_backend() != "flagos":
+        raise RuntimeError("FlagOS sequence parallelism requires the FlagCX flagos backend.")
     mesh = dist.device_mesh.init_device_mesh(device.type, (sp_size, sp_size))
+    if device.type == "flagos":
+        from .ascend.collectives import Collective
+
+        mesh.collectives = tuple(Collective(mesh.get_group(i), device) for i in (0, 1))
+        # Every rank creates the subgroups in the same order, once per load.
+        for row in range(sp_size):
+            for col in range(row + 1, sp_size):
+                peers = [row * sp_size + col, col * sp_size + row]
+                group = dist.new_group(peers)
+                if dist.get_rank() in peers:
+                    mesh.transpose_pair = Collective(group, device)
     dist.barrier()
     return device, mesh

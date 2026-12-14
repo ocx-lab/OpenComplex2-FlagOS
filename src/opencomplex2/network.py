@@ -21,6 +21,17 @@ _Attention = Callable[[Tensor, Tensor, Tensor, Tensor, Tensor, float], Tensor]
 _MSA_DIM = 512
 
 
+def _write_tile(buffer: Tensor, rows: slice, source: Tensor, *, axis: int = 0) -> None:
+    """Keep sliced writes on the compute stream even with a nonzero storage offset."""
+    key = rows if axis == 0 else (slice(None), rows)
+    if buffer.device.type == "flagos" and buffer.shape[axis] > 256:
+        from .ascend._native import copy_device_view
+
+        copy_device_view(buffer[key], source)
+    else:
+        buffer[key] = source
+
+
 def chunk_slices(n: int, chunk_size: int | None) -> tuple[slice, ...]:
     """Partition an axis into contiguous slices, retaining the final short tile."""
     chunk_size = chunk_size or n
@@ -99,7 +110,7 @@ class PairEmbedder(nn.Module):
             zi.add_(self.self_emb((i[si, None] == j[None, :]).long()))
             zi.add_(self.bond_emb(bonds[si]))
             zi.add_(row_i[i[si], None]).add_(col_j[None, j])
-            z[si] = zi.to(out_dtype)
+            _write_tile(z, si, zi.to(out_dtype))
         return z
 
 
@@ -155,11 +166,15 @@ class MSACoupling(nn.Module):
     ) -> None:
         # Average over alignment rows s, retaining both projection channels c and d.
         m_n = self.opm_norm(m)
-        a, b = self.opm_a(m_n[:, grid.i]), self.opm_b(m_n[:, grid.j])
+        if m_n.device.type == "flagos" and grid.block > 256:
+            a = self.opm_a(grid.local_msa(m_n, 0))
+            b = self.opm_b(grid.local_msa(m_n, 1))
+        else:
+            a, b = self.opm_a(m_n[:, grid.i]), self.opm_b(m_n[:, grid.j])
         del m_n
         for si in chunk_slices(z.shape[0], chunk_size):
             op = torch.einsum("sic,sjd->ijcd", a[:, si], b).div_(m.shape[0])
-            z[si] += self.opm_out(op.flatten(-2))
+            z[si].add_(self.opm_out(op.flatten(-2)))
 
     def update_msa(
         self,
@@ -177,7 +192,12 @@ class MSACoupling(nn.Module):
             logits = grid.gather(self.wavg_gate(self.wavg_norm_z(z[si])), axis=1, dim=1).float()
             if attn_bias is not None:
                 logits.add_(attn_bias[si])
-            m_out[:, si] = torch.einsum("sjc,ijc->sic", v, F.softmax(logits, dim=-2).to(v.dtype))
+            _write_tile(
+                m_out,
+                si,
+                torch.einsum("sjc,ijc->sic", v, F.softmax(logits, dim=-2).to(v.dtype)),
+                axis=1,
+            )
             del logits
         del v
         m_out = grid.gather(m_out, axis=0, dim=1).add_(m)
@@ -227,6 +247,9 @@ class PivotalAttention(nn.Module):
         online_qkv: bool,
         out: Tensor,
     ) -> None:
+        if hasattr(self, "ascend_pivotal"):
+            out.add_(self.ascend_pivotal(self, y, grid))
+            return
         n, h = y.shape[0], self.heads
         chunks = chunk_slices(n, chunk_size)
 
@@ -303,24 +326,34 @@ class FloydBlock(nn.Module):
         *,
         chunk_size: int | None,
         online_qkv: bool,
+        update_tracks: bool = True,
     ) -> tuple[Tensor, Tensor | None, Tensor | None]:
         if self.use_msa:
             assert paired_msa is not None and unpaired_msa is not None
             self.msa_paired.add_outer_product_mean(paired_msa, z, grid, chunk_size)
             self.msa_unpaired.add_outer_product_mean(unpaired_msa, z, grid, chunk_size)
-            paired_msa = self.msa_paired.update_msa(paired_msa, z, None, grid, chunk_size)
-            unpaired_msa = self.msa_unpaired.update_msa(
-                unpaired_msa, z, unpaired_bias, grid, chunk_size
-            )
+            if update_tracks:
+                paired_msa = self.msa_paired.update_msa(paired_msa, z, None, grid, chunk_size)
+                unpaired_msa = self.msa_unpaired.update_msa(
+                    unpaired_msa, z, unpaired_bias, grid, chunk_size
+                )
+            else:
+                paired_msa = unpaired_msa = None
 
-        n, z_t, y = z.shape[0], grid.transpose(z), torch.empty_like(z)
-        for si in chunk_slices(n, chunk_size):
-            y[si] = self.norm1(self.transpose_proj(z_t[si].contiguous()).add_(z[si]))
+        n, z_t = z.shape[0], grid.transpose(z)
+        if z.device.type == "flagos" and (chunk_size is None or n <= chunk_size):
+            y = self.norm1(self.transpose_proj(z_t.contiguous()).add_(z))
+        else:
+            y = torch.empty_like(z)
+            for si in chunk_slices(n, chunk_size):
+                _write_tile(
+                    y, si, self.norm1(self.transpose_proj(z_t[si].contiguous()).add_(z[si]))
+                )
         del z_t
         self.attn(y, grid, attn_fn=attn_fn, chunk_size=chunk_size, online_qkv=online_qkv, out=z)
         del y
         for si in chunk_slices(n, chunk_size):
-            z[si] += self.ffn(self.norm2(z[si]))
+            z[si].add_(self.ffn(self.norm2(z[si])))
         return z, paired_msa, unpaired_msa
 
 
@@ -354,17 +387,21 @@ class OC2Denoiser(nn.Module):
         freqs = torch.arange(self.c_z // 2, device=alpha_bar_t.device, dtype=dtype)
         ab = alpha_bar_t.float().clamp(0.0, 1.0)
         s = torch.log10((ab + 1e-6) / (1.0 - ab + 1e-6)) / 60.0
-        return self.time_proj(
-            torch.cat([torch.sin(s * freqs), torch.cos(s * freqs)], dim=-1).to(dtype)
-        )
+        # The 910C reference rounds to BF16 after the multiplication.
+        # Implicit scalar promotion on Torch-FL rounds s before multiplication.
+        if freqs.device.type == "flagos":
+            phase = (s * freqs.float()).to(dtype)
+        else:
+            phase = s * freqs
+        return self.time_proj(torch.cat([torch.sin(phase), torch.cos(phase)], dim=-1).to(dtype))
 
     def forward(
         self,
         z: Tensor,
         anchor_distances: Tensor | None,
         time_embedding: Tensor,
-        paired_track: dict[str, Tensor],
-        unpaired_track: dict[str, Tensor],
+        paired_track: dict[str, Tensor] | Tensor,
+        unpaired_track: dict[str, Tensor] | Tensor,
         unpaired_bias: Tensor,
         grid: PairGrid,
         *,
@@ -374,11 +411,23 @@ class OC2Denoiser(nn.Module):
         n = z.shape[0]
         if anchor_distances is not None:
             for si in chunk_slices(n, chunk_size):
-                z[si] += self.self_cond_proj(anchor_distances[si].to(z.dtype))
+                z[si].add_(self.self_cond_proj(anchor_distances[si].to(z.dtype)))
         z.add_(time_embedding[None, None, :])
-        paired_msa = self.msa_paired_emb(paired_track, z.dtype)
-        unpaired_msa = self.msa_unpaired_emb(unpaired_track, z.dtype)
-        for block in self.blocks:
+        # The accelerator path embeds these read-only tracks once per sample.
+        paired_msa = (
+            paired_track
+            if isinstance(paired_track, Tensor)
+            else self.msa_paired_emb(paired_track, z.dtype)
+        )
+        unpaired_msa = (
+            unpaired_track
+            if isinstance(unpaired_track, Tensor)
+            else self.msa_unpaired_emb(unpaired_track, z.dtype)
+        )
+        # Large pair tiles can drop the last MSA update. Its two outputs
+        # have no consumers after the final MSA-coupled block.
+        large = z.device.type == "flagos" and n > 256
+        for index, block in enumerate(self.blocks):
             if not block.use_msa:
                 paired_msa = unpaired_msa = None
             z, paired_msa, unpaired_msa = block(
@@ -390,8 +439,10 @@ class OC2Denoiser(nn.Module):
                 self.attn_fn,
                 chunk_size=chunk_size,
                 online_qkv=online_qkv,
+                update_tracks=not large
+                or (index + 1 < len(self.blocks) and self.blocks[index + 1].use_msa),
             )
         out = torch.empty((n, n, GEOM_DIM), device=z.device, dtype=z.dtype)
         for si in chunk_slices(n, chunk_size):
-            out[si] = self.head(z[si])
+            _write_tile(out, si, self.head(z[si]))
         return out

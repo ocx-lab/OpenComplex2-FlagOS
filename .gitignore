@@ -9,3 +9,7 @@ __pycache__/
 build/
 dist/
 outputs/
+.build/
+src/opencomplex2/ascend/lib/
+runs/
+*.ckpt

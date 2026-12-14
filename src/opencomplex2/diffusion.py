@@ -54,30 +54,47 @@ def sample_geometry(
     unpaired_bias = (feats["unpaired_mask"].float() - 1.0)[..., None] * 1e9
     anchor_index = feats["anchor_ch"][None, grid.j, None].expand(n, -1, 1)
 
-    x_t = torch.randn((n, n, GEOM_DIM), device=device, dtype=torch.float32)
+    paired, unpaired = feats["msa_paired"], feats["msa_unpaired"]
+    accelerated = device.type == "flagos"
+    if accelerated:
+        from .ascend.rng import randn
+
+        paired = model.msa_paired_emb(paired, model.work_dtype)
+        unpaired = model.msa_unpaired_emb(unpaired, model.work_dtype)
+        x_t = randn((n, n, GEOM_DIM), device)
+    else:
+        x_t = torch.randn((n, n, GEOM_DIM), device=device, dtype=torch.float32)
     anchor_distances = None
     t = _NUM_STEPS
     while True:
         ab_t = alpha_bars[t]
         time_embedding = model.time_embedding(ab_t)
         passes_left = options.self_cond_iters
+        initial = None
         while True:
-            z = model.embedder(
-                x_t,
-                feats["tau"],
-                feats["bonds"],
-                feats["count"],
-                spread,
-                model.work_dtype,
-                grid,
-                chunk_size=chunk_size,
-            )
+            if initial is None:
+                initial = model.embedder(
+                    x_t,
+                    feats["tau"],
+                    feats["bonds"],
+                    feats["count"],
+                    spread,
+                    model.work_dtype,
+                    grid,
+                    chunk_size=chunk_size,
+                )
+            # Each self-conditioning pass mutates its tile. Reuse the original
+            # on the final pass and release it before sampling the next noise.
+            if accelerated and passes_left > 1:
+                z = initial.clone()
+            else:
+                z, initial = initial, None
             raw_x0 = model(
                 z,
                 anchor_distances,
                 time_embedding,
-                feats["msa_paired"],
-                feats["msa_unpaired"],
+                paired,
+                unpaired,
                 unpaired_bias,
                 grid,
                 chunk_size=chunk_size,
@@ -102,7 +119,7 @@ def sample_geometry(
         variance = (1.0 - ab_next) / (1.0 - ab_t) * (1.0 - ab_t / ab_next)
         sigma = _ETA * variance.clamp_min(0.0).sqrt()
         c_eps = (1.0 - ab_next - sigma.square()).clamp_min(0.0).sqrt()
-        noise = torch.randn_like(pred_x0)
+        noise = randn(pred_x0.shape, device) if accelerated else torch.randn_like(pred_x0)
         for rows in chunk_slices(n, chunk_size):
             pred_eps = (x_t[rows] - ab_t.sqrt() * pred_x0[rows]) / (
                 (1.0 - ab_t).clamp_min(0.0).sqrt()

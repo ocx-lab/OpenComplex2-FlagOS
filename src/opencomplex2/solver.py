@@ -90,6 +90,65 @@ def _quat_to_rotmat(q: torch.Tensor) -> torch.Tensor:
     ).view(*q.shape[:-1], 3, 3)
 
 
+def _geometry_target(target_xyzd, exists_mask, achiral_mask, single_atom, entity_id, grid):
+    n, rows, cols = grid.n, grid.rows, grid.cols
+    d_tilde = target_xyzd[..., 3:4].clamp_min(1e-8)
+    target = target_xyzd / d_tilde * (5.0 * (1.0 / d_tilde - 1.0))
+    if target.device.type == "flagos":
+        limit = torch.finfo(target.dtype).max
+        target = torch.where(target != target, 0.0, target.clamp(-limit, limit))
+    else:
+        target = torch.nan_to_num(target)
+    target_d = target[..., 3]
+
+    base_w = (
+        target_d.clamp_min(1.0).pow(-2)
+        * exists_mask[None, cols]
+        / (n * exists_mask.sum()).clamp_min(1.0)
+    )
+    if grid.rank == grid.peer:
+        diagonal = base_w[:, :, 0].diagonal()
+        if base_w.device.type == "flagos":
+            # The first atom slot of each self pair is excluded. The view
+            # has a stride of (columns + 1) * DENSE_ATOMS, even on one die.
+            from .ascend._native import copy_device_view
+
+            copy_device_view(diagonal, base_w.new_zeros(diagonal.shape))
+        else:
+            diagonal.zero_()
+
+    oriented = (1.0 - achiral_mask[rows])[:, None, None]
+    same_entity = entity_id[rows, None] == entity_id[None, cols]
+    ligand_weight = (
+        1.0
+        + 100.0
+        * (single_atom[rows, None] & single_atom[None, cols] & same_entity).float()[..., None]
+    )
+    w_xyz = base_w * oriented * ligand_weight
+    w_d = base_w * (0.5 * oriented + (1.0 - oriented)) * ligand_weight
+
+    return target, w_xyz, w_d
+
+
+def _initial_coordinates(n, device, offset, grid):
+    def draw(shape):
+        if device.type == "flagos":
+            from .ascend.rng import randn
+
+            return randn(shape, device)
+        return torch.randn(shape, device=device, dtype=torch.float32)
+
+    shift = draw((3,)) * offset
+    coords = (draw((n, DENSE_ATOMS, 3)) + shift).requires_grad_(True)
+    quat = draw((n, 4)).requires_grad_(True)
+    if grid.mesh is not None:
+        if device.type == "flagos":
+            torch.accelerator.synchronize()
+        dist.broadcast(coords.detach(), 0)
+        dist.broadcast(quat.detach(), 0)
+    return coords, quat
+
+
 def _solve_single_start(
     target_xyzd: torch.Tensor,
     exists_mask: torch.Tensor,
@@ -111,39 +170,15 @@ def _solve_single_start(
     world = grid.mesh.size() if grid.mesh is not None else 1
     rows, cols = grid.rows, grid.cols
     ni, nj = target_xyzd.shape[:2]
-    d_tilde = target_xyzd[..., 3:4].clamp_min(1e-8)
-    target = torch.nan_to_num(target_xyzd / d_tilde * (5.0 * (1.0 / d_tilde - 1.0)))
+    target, w_xyz, w_d = _geometry_target(
+        target_xyzd, exists_mask, achiral_mask, single_atom, entity_id, grid
+    )
     target_d = target[..., 3]
-
-    base_w = (
-        target_d.clamp_min(1.0).pow(-2)
-        * exists_mask[None, cols]
-        / (n * exists_mask.sum()).clamp_min(1.0)
-    )
-    if grid.rank == grid.peer:
-        base_w[:, :, 0].diagonal().zero_()
-
-    oriented = (1.0 - achiral_mask[rows])[:, None, None]
-    same_entity = entity_id[rows, None] == entity_id[None, cols]
-    ligand_weight = (
-        1.0
-        + 100.0
-        * (single_atom[rows, None] & single_atom[None, cols] & same_entity).float()[..., None]
-    )
-    w_xyz = base_w * oriented * ligand_weight
-    w_d = base_w * (0.5 * oriented + (1.0 - oriented)) * ligand_weight
 
     # Draw all three tensors on every rank, including the zero-offset shift.
     # Rank zero then supplies the shared initialization for optimization.
     with torch.enable_grad():
-        shift = torch.randn(3, device=device, dtype=torch.float32) * offset
-        base_coords = (
-            torch.randn((n, DENSE_ATOMS, 3), device=device, dtype=torch.float32) + shift
-        ).requires_grad_(True)
-        base_quat = torch.randn((n, 4), device=device, dtype=torch.float32, requires_grad=True)
-        if grid.mesh is not None:
-            dist.broadcast(base_coords.detach(), 0)
-            dist.broadcast(base_quat.detach(), 0)
+        base_coords, base_quat = _initial_coordinates(n, device, offset, grid)
         optimizer = torch.optim.LBFGS(
             [base_coords, base_quat], line_search_fn="strong_wolfe", max_iter=1000
         )
@@ -291,7 +326,34 @@ def _solve(dense_xyzd: torch.Tensor, feats: dict) -> tuple[torch.Tensor, float, 
     previous_precision = torch.get_float32_matmul_precision()
     torch.set_float32_matmul_precision("highest")
     try:
-        for symmetry, rotations, offset in _starts(feats["sym_multiplier"], dense_xyzd.device):
+        starts = _starts(feats["sym_multiplier"], dense_xyzd.device)
+        if dense_xyzd.device.type == "flagos":
+            from .ascend.solver.wave import solve
+
+            if dense_xyzd.numel():
+                target, w_xyz, w_d = _geometry_target(
+                    dense_xyzd,
+                    feats["dense_exists"],
+                    feats["achiral_mask"],
+                    feats["single_atom"],
+                    feats["entity_id"],
+                    feats["grid"],
+                )
+            else:
+                # A small assembly can leave the last grid row or column empty.
+                target, w_xyz, w_d = dense_xyzd, None, None
+            return solve(
+                starts,
+                target,
+                w_xyz,
+                w_d,
+                feats["dense_exists"],
+                feats["grid"],
+                _initial_coordinates,
+                _quat_to_rotmat,
+                evidence=feats.get("evidence"),
+            )
+        for symmetry, rotations, offset in starts:
             try:
                 coords, loss = _solve_single_start(
                     dense_xyzd,
@@ -355,11 +417,14 @@ def reconstruct(
     grid = feats["grid"]
     n_rows = len(feats["atom_indices"][grid.rows])
     slots = feats["atom_indices"][grid.cols]
-    indices = slots.clamp_min(0)[None, :, :, None].expand(n_rows, -1, -1, 4)
-    tile = pred_x0[:n_rows, : len(slots)].unflatten(-1, (NUM_SLOTS, 4))
-    dense_xyzd = torch.gather(tile, 2, indices).mul_(
-        feats["dense_exists"][None, grid.cols, :, None]
-    )
+    if pred_x0.device.type == "flagos" and (n_rows == 0 or len(slots) == 0):
+        dense_xyzd = pred_x0.new_empty((n_rows, len(slots), DENSE_ATOMS, 4))
+    else:
+        indices = slots.clamp_min(0)[None, :, :, None].expand(n_rows, -1, -1, 4)
+        tile = pred_x0[:n_rows, : len(slots)].unflatten(-1, (NUM_SLOTS, 4))
+        dense_xyzd = torch.gather(tile, 2, indices).mul_(
+            feats["dense_exists"][None, grid.cols, :, None]
+        )
 
     best_coords, loss, symmetry = _solve(dense_xyzd, feats)
     if grid.rank != 0:

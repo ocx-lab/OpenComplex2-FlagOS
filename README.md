@@ -1,5 +1,10 @@
 ![header](img/logo.png)
-# OpenComplex2
+# OpenComplex2 on FlagOS
+
+For **Ascend 910C**, follow the [Torch-FL setup and inference guide](docs/flagos.md).
+The Python API and CLI accept `device="flagos"` and `--device flagos` respectively.
+Use the [910C benchmarks](docs/benchmark.md) to reproduce the warmed SP2 throughput runs with FlagGems enabled.
+
 OpenComplex2 ([OC2](https://www.biorxiv.org/content/10.1101/2025.05.01.651643v2)) is a generative foundation model that bridges static structure prediction and dynamic ensemble modeling of biomolecular systems. Unlike traditional structure prediction methods that focus solely on a single conformation, OC2 can efficiently sample thermodynamically relevant conformational ensembles, providing insights into molecular function that static structures alone cannot capture.
 
 ![overview](img/oc2_overview.png)
@@ -20,7 +25,7 @@ You need a local copy of `oc2_params.pt`. The checkpoint is distributed separate
 This development version has no public download link yet. The package never downloads
 weights or submits sequences to a service. You can opt in to local MSA search.
 
-### Install
+### Install for CPU or CUDA
 
 Create a virtual environment with Python 3.10 or newer from the repository root.
 

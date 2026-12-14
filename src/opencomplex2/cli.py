@@ -133,10 +133,14 @@ def _parser() -> argparse.ArgumentParser:
     runtime.add_argument(
         "--compile",
         action=argparse.BooleanOptionalAction,
-        default=DEFAULT_COMPILE,
-        help="Compile pivotal attention.",
+        default=None,
+        help="Compile pivotal attention (default on for CUDA and CPU, off for FlagOS).",
     )
-    runtime.add_argument("--device", default=DEFAULT_DEVICE, help="CPU or CUDA device.")
+    runtime.add_argument(
+        "--device",
+        default=DEFAULT_DEVICE,
+        help="cpu, cuda or flagos[:index] for Torch-FL on Ascend.",
+    )
     runtime.add_argument(
         "--sp-size",
         type=int,
@@ -194,6 +198,8 @@ def _run(args: argparse.Namespace) -> None:
             pair=args.msa_pair,
         )
         target = search.complete(target)
+    if args.compile is None:
+        args.compile = False if args.device.partition(":")[0] == "flagos" else DEFAULT_COMPILE
     model = load_model(args.ckpt, device=args.device, compile=args.compile, sp_size=args.sp_size)
     if model.is_master:
         args.out_dir.mkdir(parents=True, exist_ok=True)

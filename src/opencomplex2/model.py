@@ -45,7 +45,7 @@ def load_model(
     ckpt: _Path = DEFAULT_CHECKPOINT,
     *,
     device: str = DEFAULT_DEVICE,
-    compile: bool = DEFAULT_COMPILE,
+    compile: bool | None = None,
     sp_size: int = DEFAULT_SP_SIZE,
 ) -> Model:
     """Load a local OC2 state dict once, preserving its parameter dtypes.
@@ -54,6 +54,9 @@ def load_model(
     With no path, look for oc2_params.pt beside this module. No files are downloaded.
     """
     positive_int("sp_size", sp_size)
+    flagos = str(device).partition(":")[0] == "flagos"
+    if compile is None:
+        compile = False if flagos else DEFAULT_COMPILE
     if not isinstance(compile, bool):
         raise TypeError("compile must be a boolean.")
     path = Path(ckpt).absolute()
@@ -62,9 +65,15 @@ def load_model(
             f"Checkpoint not found at {path}. Supply the local oc2_params.pt path "
             "to load_model or --ckpt. See the README for the expected SHA-256."
         )
+    if flagos:
+        if compile:
+            raise ValueError("FlagOS uses precompiled AscendC kernels. Disable torch.compile.")
+        from .ascend import register
+
+        register()
     backend = torch.device(device)
-    if backend.type not in ("cpu", "cuda"):
-        raise ValueError("Use a CPU or CUDA device.")
+    if backend.type not in ("cpu", "cuda", "flagos"):
+        raise ValueError("Choose cpu, cuda or flagos.")
     if backend.type == "cuda" and not torch.cuda.is_available():
         raise RuntimeError(
             "CUDA is unavailable. Use device='cpu', compile=False or --device cpu --no-compile."
@@ -85,7 +94,16 @@ def load_model(
             ) from exc
         network.load_state_dict(weights, strict=True, assign=True)
         network.eval()
-        if compile:
+        if flagos:
+            from .ascend.pivotal import Pivotal
+
+            if network.work_dtype != torch.bfloat16:
+                raise ValueError("The AscendC path requires the BF16 oc2_params.pt weights.")
+            with torch.no_grad():
+                network.ascend_pivotal = Pivotal(network)
+                for block in network.blocks:
+                    block.attn.ascend_pivotal = network.ascend_pivotal
+        elif compile:
             network.attn_fn = torch.compile(pivotal_attention_chunk, fullgraph=True)
     return Model(network, backend, compile, sp_size, mesh)
 
@@ -170,6 +188,8 @@ class Model:
         plan = SamplingPlan(
             indices, seed, parse_spread(spread), InferenceOptions() if options is None else options
         )
+        if self._device.type == "flagos" and plan.options.online_qkv:
+            raise ValueError("FlagOS uses fused QKV projections. Disable online_qkv.")
         return self._samples(assembly, plan)
 
     def _samples(self, target: Complex, plan: SamplingPlan) -> Iterator[Prediction]:
