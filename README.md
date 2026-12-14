@@ -3,7 +3,10 @@
 
 For **Ascend 910C**, follow the [Torch-FL setup and inference guide](docs/flagos.md).
 The Python API and CLI accept `device="flagos"` and `--device flagos` respectively.
-Use the [910C benchmarks](docs/benchmark.md) to reproduce the warmed SP2 throughput runs with FlagGems enabled.
+With FlagGems enabled, four SP2 groups on one 910C node produced **252.82 samples/h**
+on Short100 and **24.72 samples/h** on Medium15. All 115 raw PDBs matched the
+archived 910C evaluation byte for byte. See the [SP2 results and reproduction
+commands](docs/benchmark.md).
 
 OpenComplex2 ([OC2](https://www.biorxiv.org/content/10.1101/2025.05.01.651643v2)) is a generative foundation model that bridges static structure prediction and dynamic ensemble modeling of biomolecular systems. Unlike traditional structure prediction methods that focus solely on a single conformation, OC2 can efficiently sample thermodynamically relevant conformational ensembles, providing insights into molecular function that static structures alone cannot capture.
 

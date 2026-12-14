@@ -1,0 +1,98 @@
+{
+  "implementation": "a5064444b291be6b4f8de5ca90706d99eb05115c",
+  "pairs_sha256": "c2f7f60292cbfa49bb94a154445bce7b6f8632aab71a80564193808d08668e81",
+  "reference": {
+    "start_ns": 3638141508992193,
+    "end_ns": 3639796701947815,
+    "wall_s": 1655.192955622,
+    "samples_per_hour": 217.49730070879662,
+    "samples": 100,
+    "targets": 20,
+    "sp_size": 2,
+    "logical_devices": 16,
+    "groups": 4
+  },
+  "torch_fl": {
+    "start_ns": 3657676880330451,
+    "end_ns": 3659100800696575,
+    "wall_s": 1423.920366124,
+    "samples_per_hour": 252.82312730728222,
+    "samples": 100,
+    "targets": 20,
+    "sp_size": 2,
+    "logical_devices": 16,
+    "groups": 4
+  },
+  "comparison": {
+    "samples": 100,
+    "wall_s": [
+      1655.192955622,
+      1423.920366124
+    ],
+    "throughput_ratio": 1.1624196092703825,
+    "identical_pdb": 100,
+    "different_pdb": [],
+    "means": {
+      "diffusion_s": [
+        48.41088123879,
+        43.74162176473
+      ],
+      "reconstruction_s": [
+        12.61777932359,
+        10.27384737376
+      ],
+      "elapsed_s": [
+        61.22098546153,
+        54.06916564207
+      ],
+      "lddt_ca": [
+        0.814489240754263,
+        0.814489240754263
+      ],
+      "rmsd_ca": [
+        6.932455084788415,
+        6.932455084788415
+      ],
+      "tm_score": [
+        0.7475228042700074,
+        0.7475228042700074
+      ],
+      "solver_valid_bonds_ratio": [
+        0.99667065794286,
+        0.99667065794286
+      ]
+    }
+  },
+  "rank_audit": {
+    "warmup_records": 80,
+    "timed_records": 400,
+    "attention_calls_per_record": 3360,
+    "workers": 16,
+    "cpu_pytorch": "2.10.0+cpu",
+    "reference_plugin_discoverable_before_import": 0,
+    "reference_plugin_file_modules": 0,
+    "reference_plugin_shared_libraries": 0,
+    "workers_with_in_memory_compatibility_aliases": 16
+  },
+  "flaggems_warmup_groups_by_kernel": {
+    "add_func_kernel_rank_1": [0, 1, 2, 3],
+    "add_func_kernel_rank_2": [0, 1, 2, 3],
+    "add_func_kernel_rank_3": [0, 1, 2, 3],
+    "bitwise_and_func_kernel_rank_1": [0, 1, 2, 3],
+    "bitwise_and_func_kernel_rank_2": [0, 1, 2, 3],
+    "clamp_func_kernel_rank_1": [0, 1, 2, 3],
+    "clamp_func_min_kernel_rank_1": [0, 1, 2, 3],
+    "clamp_func_min_kernel_rank_3": [0, 1, 2, 3],
+    "clamp_func_min_kernel_rank_4": [0, 1, 2, 3],
+    "clamp_max_func_kernel_rank_1": [0, 1, 2, 3],
+    "embedding_kernel": [0, 1, 2, 3],
+    "full_func_scalar_kernel_rank_1": [0, 1, 2, 3],
+    "full_kernel": [0, 1, 2, 3],
+    "logical_not_func_kernel_rank_1": [0, 1, 2, 3],
+    "masked_fill_kernel_self": [0, 1, 2, 3],
+    "ones_kernel": [0, 1, 2, 3],
+    "scalar_tensor_kernel": [0, 1, 2, 3],
+    "slice_backward_kernel": [0, 1, 2, 3],
+    "zeros_kernel": [0, 1, 2, 3]
+  }
+}

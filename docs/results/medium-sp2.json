@@ -1,0 +1,99 @@
+{
+  "implementation": "a5064444b291be6b4f8de5ca90706d99eb05115c",
+  "pairs_sha256": "09cdbdd20e8b283fe457cfa362dae61a15fdd66db528a03343bc62ba61443d5a",
+  "reference": {
+    "start_ns": 3641709479698279,
+    "end_ns": 3643959316349572,
+    "wall_s": 2249.836651293,
+    "samples_per_hour": 24.00174251271342,
+    "samples": 15,
+    "targets": 3,
+    "sp_size": 2,
+    "logical_devices": 16,
+    "groups": 4
+  },
+  "torch_fl": {
+    "start_ns": 3595039584310144,
+    "end_ns": 3597223908271429,
+    "wall_s": 2184.323961285,
+    "samples_per_hour": 24.721607672257885,
+    "samples": 15,
+    "targets": 3,
+    "sp_size": 2,
+    "logical_devices": 16,
+    "groups": 4
+  },
+  "comparison": {
+    "samples": 15,
+    "wall_s": [
+      2249.836651293,
+      2184.323961285
+    ],
+    "throughput_ratio": 1.0299922040728153,
+    "identical_pdb": 15,
+    "different_pdb": [],
+    "means": {
+      "diffusion_s": [
+        529.6831543796,
+        515.6930628714666
+      ],
+      "reconstruction_s": [
+        44.9572240794,
+        42.971192637933335
+      ],
+      "elapsed_s": [
+        577.4993672276667,
+        558.8540627746
+      ],
+      "lddt_ca": [
+        0.744192114887125,
+        0.744192114887125
+      ],
+      "rmsd_ca": [
+        21.331864788442164,
+        21.331864788442164
+      ],
+      "tm_score": [
+        0.6467974634966821,
+        0.6467974634966821
+      ],
+      "solver_valid_bonds_ratio": [
+        0.9854585258894667,
+        0.9854585258894667
+      ]
+    }
+  },
+  "rank_audit": {
+    "warmup_records": 24,
+    "timed_records": 60,
+    "attention_calls_per_record": 3360,
+    "workers": 16,
+    "cpu_pytorch": "2.10.0+cpu",
+    "reference_plugin_discoverable_before_import": 0,
+    "reference_plugin_file_modules": 0,
+    "reference_plugin_shared_libraries": 0,
+    "workers_with_in_memory_compatibility_aliases": 16
+  },
+  "flaggems_warmup_groups_by_kernel": {
+    "add_func_kernel_rank_1": [0, 1, 2, 3],
+    "add_func_kernel_rank_2": [0, 1, 2, 3],
+    "add_func_kernel_rank_3": [0, 1, 2, 3],
+    "add_func_tensor_scalar_kernel_rank_1": [1, 3],
+    "bitwise_and_func_kernel_rank_1": [0, 1, 2, 3],
+    "bitwise_and_func_kernel_rank_2": [0, 1, 2, 3],
+    "clamp_func_kernel_rank_1": [0, 1, 2, 3],
+    "clamp_func_min_kernel_rank_1": [0, 1, 2, 3],
+    "clamp_func_min_kernel_rank_3": [0, 1, 2, 3],
+    "clamp_func_min_kernel_rank_4": [0, 1, 2, 3],
+    "clamp_max_func_kernel_rank_1": [0, 1, 2, 3],
+    "embedding_kernel": [0, 1, 2, 3],
+    "full_func_scalar_kernel_rank_1": [0, 1, 2, 3],
+    "full_kernel": [0, 1, 2, 3],
+    "logical_not_func_kernel_rank_1": [0, 1, 2, 3],
+    "masked_fill_kernel_self": [0, 1, 2, 3],
+    "ones_kernel": [0, 1, 2, 3],
+    "scalar_tensor_kernel": [0, 1, 2, 3],
+    "slice_backward_kernel": [0, 1, 2, 3],
+    "zeros_kernel": [0, 1, 2, 3]
+  }
+}

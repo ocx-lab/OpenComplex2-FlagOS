@@ -8,6 +8,46 @@ The candidate uses [the packaged model](flagos.md) and the same checkpoint,
 JSON, A3M, ground truth and per-target seeds. Reference outputs and timings
 are read offline. No reference implementation is imported by the runner.
 
+## Measured results
+
+On December 15, 2026, we ran [the Torch-FL implementation](https://github.com/ocx-lab/OpenComplex2-FlagOS/commit/a5064444b291be6b4f8de5ca90706d99eb05115c)
+with FlagGems enabled on Ascend 910C. Each split used one 16-die node and
+four SP2 groups. The reference columns use the archived SP2 runs described
+above. The last column counts byte-identical raw PDBs.
+
+| Split | Reference s | Torch-FL s | Reference samples/h | Torch-FL samples/h | Throughput gain | Matches |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short100 | 1655.19 | 1423.92 | 217.50 | 252.82 | 16.24% | 100/100 |
+| Medium15 | 2249.84 | 2184.32 | 24.00 | 24.72 | 3.00% | 15/15 |
+| Combined | 3905.03 | 3608.24 | 106.02 | 114.74 | 8.23% | 115/115 |
+
+Each split has one measured run. The combined row sums the two node times.
+Results include all targets and samples in the evaluation. The two runs for
+each split have identical checkpoint, input and ground-truth hashes, sample
+indices, seeds and device assignments. All 115 raw PDBs matched before
+postprocessing. Per-sample lDDT-CA, Cα RMSD and TM-score matched after scoring.
+
+- Short100 has [paired timings, scores and SHA-256 hashes](results/short-sp2.csv)
+  and [timing windows, rank counts and kernel launches](results/short-sp2.json).
+- Medium15 has [paired timings, scores and SHA-256 hashes](results/medium-sp2.csv)
+  and [timing windows, rank counts and kernel launches](results/medium-sp2.json).
+
+The benchmark verified all 460 timed rank records and 104 warmup records.
+The leaders of the four groups reported FlagGems native launches during
+warmup. The JSON files list each kernel and the groups that executed it.
+
+In both runs, all 16 workers used the CPU build of PyTorch with Torch-FL
+and FlagCX. An external process check found no reference device plugin on
+the Python import path before initialization. At exit it found no file-backed
+Python modules or mapped shared libraries from that plugin. Torch-FL provided
+in-memory compatibility aliases to FlagGems. The `rank_audit` section
+summarizes these checks.
+
+The [installation checks](flagos.md#check-the-installation) passed with
+148 offline tests and a separate four-process SP2 check of the installed
+wheel. On the short test schedule, the CLI, iterator and indexed API agreed
+for both samples, including requests in reverse index order.
+
 ## Workload
 
 | Split | Targets | Tokens | Formal predictions | SP2 warmups |
