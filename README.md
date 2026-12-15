@@ -18,8 +18,10 @@ FlagCX and AscendC kernels. The FlagOS implementation runs without installing
 torch-npu and keeps the upstream Python API and CLI.
 
 <p align="center">
-  <a href="https://www.biorxiv.org/content/10.1101/2025.05.01.651643v2">Paper</a> ·
-  <a href="https://huggingface.co/ocxlabs/OpenComplex2">Model weights</a> ·
+  <a href="https://www.biorxiv.org/content/10.1101/2025.05.01.651643v2">OC2 Paper (bioRxiv)</a> ·
+  OC2.5 Paper (coming soon) ·
+  <a href="https://huggingface.co/ocxlabs/OpenComplex2">Model weights (v2.5)</a>
+  <br>
   <a href="#quick-start">Quick start</a> ·
   <a href="#ensembles-and-reproducibility">Ensembles</a> ·
   <a href="#complexes-and-alignments">Complexes</a> ·
@@ -28,9 +30,10 @@ torch-npu and keeps the upstream Python API and CLI.
 </p>
 
 **OpenComplex2 (OC2)** is a generative foundation model for biomolecular structure
-prediction and conformational ensemble sampling. This repository provides the Python
-API and command-line interface (`oc2`) for generating all-atom 3D structures and
-ensembles in mmCIF format from polymer sequences and ligand SMILES.
+prediction and conformational ensemble sampling. This repository provides the
+**OpenComplex2 v2.5** Python API and command-line interface (`oc2`) for generating
+all-atom 3D structures and ensembles in mmCIF format from polymer sequences and ligand
+SMILES.
 
 For CPU or CUDA inference, use [OpenComplex2](https://github.com/ocx-lab/OpenComplex2).
 
@@ -92,8 +95,9 @@ to rebuild the table from the archived measurements.
 
 ## Quick start
 
-> **Model weights:** Inference requires the `oc2_params.pt` checkpoint hosted on
-> Hugging Face at [`ocxlabs/OpenComplex2`](https://huggingface.co/ocxlabs/OpenComplex2).
+> **Model weights:** Inference requires the OpenComplex2 v2.5 checkpoint
+> (`oc2_params.pt`) hosted on Hugging Face at
+> [`ocxlabs/OpenComplex2`](https://huggingface.co/ocxlabs/OpenComplex2).
 > You can install the package and inspect `oc2 --help` without the checkpoint.
 
 ### Ascend 910C
@@ -274,7 +278,9 @@ and token compression options.
 
 ## Citation
 
-If you use OpenComplex2 in your research, please cite:
+If you use OpenComplex2 (including the v2.5 model and software) in your research,
+please cite the OpenComplex2 preprint below. The companion paper for OpenComplex2 v2.5
+will be added upon release.
 
 ```bibtex
 @article{opencomplex2025towards,
