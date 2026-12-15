@@ -32,6 +32,8 @@ prediction and conformational ensemble sampling. This repository provides the Py
 API and command-line interface (`oc2`) for generating all-atom 3D structures and
 ensembles in mmCIF format from polymer sequences and ligand SMILES.
 
+For CPU or CUDA inference, use [OpenComplex2](https://github.com/ocx-lab/OpenComplex2).
+
 ## Overview
 
 ![OpenComplex2 overview showing perturbation responses, multimodal sampling, paired-ensemble analysis and the diffusion architecture](img/oc2_overview.png)
