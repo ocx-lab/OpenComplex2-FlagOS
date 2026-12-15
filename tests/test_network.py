@@ -24,7 +24,34 @@ def test_checkpoint_layout_without_allocating_weights():
     assert [block.use_msa for block in model.blocks] == [True] * 8 + [False] * 24
 
 
-def test_attention_tiles_keep_all_pivots_and_the_residual():
+def test_attention_adds_the_weighted_sum_of_both_paths_to_the_residual():
+    # With scalar identity projections the key and value for pivot j both
+    # reduce to y[i, j] + y[j, k]. Compute each pair independently.
+    y = torch.tensor([[0.0, 1.0, 2.0], [2.0, 0.0, -1.0], [1.0, 3.0, 0.0]])
+    residual = torch.full_like(y, 4.0)
+    expected = residual.clone()
+    for i in range(3):
+        for k in range(3):
+            paths = y[i, :] + y[:, k]
+            weights = torch.softmax(0.5 * y[i, k] * paths, dim=0)
+            expected[i, k] += torch.dot(weights, paths)
+
+    with torch.random.fork_rng(devices=[]), torch.no_grad():
+        attention = PivotalAttention(c_z=1, head_dim=1)
+        for weight in attention.parameters():
+            weight.fill_(1.0)
+        attention(
+            y.unsqueeze(-1),
+            PairGrid(3, torch.device("cpu")),
+            attn_fn=pivotal_attention_chunk,
+            chunk_size=None,
+            online_qkv=False,
+            out=residual.unsqueeze(-1),
+        )
+    torch.testing.assert_close(residual, expected)
+
+
+def test_attention_tiles_match_dense_attention():
     # A short final chunk on both axes must still attend to all five pivots.
     with torch.random.fork_rng(devices=[]), torch.no_grad():
         torch.default_generator.manual_seed(12)
@@ -56,7 +83,7 @@ def test_attention_tiles_keep_all_pivots_and_the_residual():
 
 def test_diffusion_masks_and_noise_draws_with_self_conditioning():
     target = Complex([Protein("AG"), RNA("C")])
-    feats = prepare_features(
+    features = prepare_features(
         target,
         alignments=load_alignments(target),
         compress_target=None,
@@ -64,13 +91,13 @@ def test_diffusion_masks_and_noise_draws_with_self_conditioning():
         smiles_rng=random.Random(7),
         mesh=None,
     )
-    feats["achiral_mask"][0] = 1
+    features["achiral_mask"][0] = 1
     options = InferenceOptions(step_stride=7500, self_cond_iters=2, chunk_size=2, online_qkv=True)
     with torch.random.fork_rng(devices=[]):
         torch.default_generator.manual_seed(9)
         model = OC2Denoiser(c_z=64, num_blocks=2, msa_blocks=1).eval()
         torch.default_generator.manual_seed(7)
-        geometry = sample_geometry(model, feats, spread=30, options=options)
+        geometry = sample_geometry(model, features, spread=30, options=options)
 
         # Initial noise plus one draw per transition (10000 -> 2500 -> 0).
         expected_rng = torch.Generator().manual_seed(7)
@@ -85,4 +112,4 @@ def test_diffusion_masks_and_noise_draws_with_self_conditioning():
     assert torch.isfinite(slots).all()
     assert slots[0, ..., :3].count_nonzero() == 0
     assert slots[0, ..., 3].count_nonzero() > 0
-    assert slots[:, feats["sparse_exists"] == 0].count_nonzero() == 0
+    assert slots[:, features["sparse_exists"] == 0].count_nonzero() == 0

@@ -6,9 +6,9 @@ import os
 import pickle
 import random
 from collections.abc import Iterator
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
-from typing import cast
+from typing import Any
 
 import torch
 import torch.distributed as dist
@@ -20,6 +20,7 @@ from .inputs import Complex, Target, freeze_target
 from .msa import Alignments, load_alignments
 from .network import OC2Denoiser, pivotal_attention_chunk
 from .options import (
+    DEFAULT_CHECKPOINT,
     DEFAULT_COMPILE,
     DEFAULT_DEVICE,
     DEFAULT_SAMPLES,
@@ -30,15 +31,42 @@ from .options import (
     SamplingPlan,
     Spread,
     parse_spread,
-    positive_int,
+    validate_integer,
+    validate_positive_int,
 )
-from .parallel import setup_grid
+from .parallel import grid_device, setup_grid
 from .prediction import Prediction
 from .randomness import initialization_draws, preserve_randomness, sample_randomness
 from .solver import reconstruct
 
-DEFAULT_CHECKPOINT = Path(__file__).with_name("oc2_params.pt")
+__all__ = ["Model", "load_model"]
 _Path = str | os.PathLike[str]
+
+
+def check_model_inputs(ckpt: _Path, *, device: str, sp_size: int) -> tuple[Path, torch.device]:
+    """Check the checkpoint, device and launch size before starting expensive work."""
+    validate_positive_int("sp_size", sp_size)
+    path = Path(ckpt).absolute()
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Checkpoint not found at {path}. Supply the local oc2_params.pt path "
+            "to load_model or --ckpt. See the README for the expected SHA-256"
+        )
+    if str(device).partition(":")[0] == "flagos":
+        from .ascend import register
+
+        register()
+    backend = grid_device(torch.device(device), sp_size)
+    if backend.type not in ("cpu", "cuda", "flagos"):
+        raise ValueError("Use a CPU or CUDA device, or flagos for Ascend")
+    if backend.type == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError(
+                "CUDA is unavailable. Use device='cpu', compile=False or --device cpu --no-compile"
+            )
+        if backend.index is not None and backend.index >= torch.cuda.device_count():
+            raise ValueError(f"Device {backend} is unavailable. Check the visible CUDA devices")
+    return path, backend
 
 
 def load_model(
@@ -50,37 +78,34 @@ def load_model(
 ) -> Model:
     """Load a local OC2 state dict once, preserving its parameter dtypes.
 
-    Use torchrun with sp_size ** 2 processes for a square sequence grid.
-    With no path, look for oc2_params.pt beside this module. No files are downloaded.
+    Parameters
+    ----------
+    ckpt : str or path-like
+        Local weights. Defaults to `oc2_params.pt` in the package directory.
+    device : str
+        PyTorch device, such as `"cuda"`, `"cuda:0"`, `"cpu"` or `"flagos"`.
+    compile : bool
+        Compile pivotal attention with PyTorch on first use.
+    sp_size : int
+        Width of the sequence-parallel grid. Launch `sp_size ** 2` processes
+        with torchrun for widths greater than one.
+
+    Returns
+    -------
+    Model
+        A predictor that reuses the loaded weights across sequential requests.
     """
-    positive_int("sp_size", sp_size)
     flagos = str(device).partition(":")[0] == "flagos"
     if compile is None:
         compile = False if flagos else DEFAULT_COMPILE
+    if flagos and compile:
+        raise ValueError("FlagOS uses precompiled AscendC kernels. Disable torch.compile.")
     if not isinstance(compile, bool):
-        raise TypeError("compile must be a boolean.")
-    path = Path(ckpt).absolute()
-    if not path.is_file():
-        raise FileNotFoundError(
-            f"Checkpoint not found at {path}. Supply the local oc2_params.pt path "
-            "to load_model or --ckpt. See the README for the expected SHA-256."
-        )
-    if flagos:
-        if compile:
-            raise ValueError("FlagOS uses precompiled AscendC kernels. Disable torch.compile.")
-        from .ascend import register
-
-        register()
-    backend = torch.device(device)
-    if backend.type not in ("cpu", "cuda", "flagos"):
-        raise ValueError("Choose cpu, cuda or flagos.")
-    if backend.type == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError(
-            "CUDA is unavailable. Use device='cpu', compile=False or --device cpu --no-compile."
-        )
-    backend, mesh = setup_grid(backend, sp_size)
+        raise TypeError("compile must be a boolean")
+    path, backend = check_model_inputs(ckpt, device=device, sp_size=sp_size)
     if backend.type == "cuda" and backend.index is None:
         backend = torch.device("cuda", torch.cuda.current_device())
+    mesh = setup_grid(backend, sp_size)
 
     with preserve_randomness(backend), torch.inference_mode(False):
         # assign=True replaces every meta tensor without allocating a second full model.
@@ -90,7 +115,7 @@ def load_model(
             weights = torch.load(path, map_location=backend, weights_only=True)
         except (pickle.UnpicklingError, EOFError) as exc:
             raise ValueError(
-                f"Cannot read OC2 weights at {path}. Check the file and its SHA-256."
+                f"Cannot read OC2 weights at {path}. Check the file and its SHA-256"
             ) from exc
         network.load_state_dict(weights, strict=True, assign=True)
         network.eval()
@@ -111,8 +136,8 @@ def load_model(
 class Model:
     """Reusable predictor for sequential calls. Create it with load_model.
 
-    In a distributed job, every rank advances the same iterator. The return types
-    describe rank zero. Other ranks receive None and must skip result handling.
+    In a distributed job, every rank advances the same iterator. Rank zero
+    receives predictions and the other ranks receive None.
     """
 
     def __init__(
@@ -144,16 +169,30 @@ class Model:
         sample_index: int = 0,
         spread: Spread = DEFAULT_SPREAD,
         options: InferenceOptions | None = None,
-    ) -> Prediction:
+    ) -> Prediction | None:
         """Compute one zero-based sample without generating earlier samples.
 
-        Use the same seed, spread and options as the original sample request.
-        The default selects its first structure.
+        Parameters
+        ----------
+        target : Target
+            One chain or an ordered `Complex`.
+        seed : int
+            Original request seed in [0, 2**32).
+        sample_index : int
+            Zero-based index in the corresponding `sample` request.
+        spread : str, int or sequence
+            Original preset, code or cycle. The index selects the active code.
+        options : InferenceOptions, optional
+            Denoising, compression and memory settings for this request.
+
+        Returns
+        -------
+        Prediction or None
+            The requested structure on rank zero. Other ranks return `None`.
         """
-        if type(sample_index) is not int:
-            raise TypeError("sample_index must be an integer.")
+        validate_integer("sample_index", sample_index)
         if sample_index < 0:
-            raise ValueError("sample_index must be zero or greater.")
+            raise ValueError("sample_index must be zero or greater")
         indices = range(sample_index, sample_index + 1)
         return next(self._request(target, indices, seed, spread, options))
 
@@ -165,14 +204,31 @@ class Model:
         seed: int = DEFAULT_SEED,
         spread: Spread = DEFAULT_SPREAD,
         options: InferenceOptions | None = None,
-    ) -> Iterator[Prediction]:
+    ) -> Iterator[Prediction | None]:
         """Yield one structure at a time, cycling spread codes from index zero.
 
-        Paths and settings are fixed now. A3Ms are read on the first iteration.
-        The sample at each index is independent of the total count and other calls.
-        Advance all ranks together in distributed jobs.
+        Paths and settings are fixed at call time. A3Ms are read on first iteration.
+
+        Parameters
+        ----------
+        target : Target
+            One chain or an ordered `Complex`.
+        num_samples : int
+            Positive sample count. Changing it leaves earlier samples unchanged.
+        seed : int
+            Request seed in [0, 2**32), shared by all ranks.
+        spread : str, int or sequence
+            Preset, code or ordered cycle. For example, `"idp"` cycles through 37, 41, 45.
+        options : InferenceOptions, optional
+            Denoising, compression and memory settings shared by the samples.
+
+        Yields
+        ------
+        Prediction or None
+            One structure per index on rank zero. Advance all ranks together,
+            including workers that receive `None`.
         """
-        positive_int("num_samples", num_samples)
+        validate_positive_int("num_samples", num_samples)
         return self._request(target, range(num_samples), seed, spread, options)
 
     def _request(
@@ -182,7 +238,7 @@ class Model:
         seed: int,
         spread: Spread,
         options: InferenceOptions | None,
-    ) -> Iterator[Prediction]:
+    ) -> Iterator[Prediction | None]:
         # Separate eager validation from the lazy generator below.
         assembly = freeze_target(target)
         plan = SamplingPlan(
@@ -192,7 +248,7 @@ class Model:
             raise ValueError("FlagOS uses fused QKV projections. Disable online_qkv.")
         return self._samples(assembly, plan)
 
-    def _samples(self, target: Complex, plan: SamplingPlan) -> Iterator[Prediction]:
+    def _samples(self, target: Complex, plan: SamplingPlan) -> Iterator[Prediction | None]:
         alignments = load_alignments(target)
         for index in plan.indices:
             # Exit all temporary contexts before handing the result to user code.
@@ -214,7 +270,7 @@ class Model:
         plan: SamplingPlan,
         index: int,
         ligand_rng: random.Random,
-    ) -> Prediction:
+    ) -> Prediction | None:
         """Keep all sample-level tensors inside this call, outside the suspended iterator."""
         spread = plan.spread_at(index)
         stage = "feature preparation"
@@ -233,7 +289,7 @@ class Model:
                     self._network, features, spread=spread, options=plan.options
                 )
             stage = "reconstruction"
-            result = reconstruct(
+            return reconstruct(
                 geometry,
                 features,
                 request_seed=plan.seed,
@@ -241,17 +297,22 @@ class Model:
                 sp_size=self._sp_size,
                 spread=spread,
             )
-        except (ValueError, TypeError, ImportError, torch.OutOfMemoryError) as exc:
-            raise type(exc)(f"Sample {index} failed during {stage}: {exc}") from exc
         except Exception as exc:
-            raise RuntimeError(f"Sample {index} failed during {stage}: {exc}") from exc
-        # Workers participate in the solve but never materialize output atoms.
-        return cast(Prediction, result)
+            context = f"Sample {index} failed during {stage}"
+            if type(exc) in (ValueError, TypeError, RuntimeError, torch.OutOfMemoryError):
+                raise type(exc)(f"{context}: {exc}") from exc
+            if isinstance(exc, (OSError, ImportError, ValueError, TypeError, RuntimeError)):
+                # Reconstructing subclasses can lose filenames, codec offsets or import paths.
+                if add_note := getattr(exc, "add_note", None):
+                    add_note(context)
+                raise
+            raise RuntimeError(f"{context}: {exc}") from exc
 
 
-def _compilation_limits(compiled: bool):
+def _compilation_limits(compiled: bool) -> AbstractContextManager[Any]:
     if not compiled:
         return nullcontext()
+    from torch._dynamo import config
+
     # Different tile sizes can trigger recompilation. Keep this change local to diffusion.
-    config = torch._dynamo.config
     return config.patch(cache_size_limit=max(config.cache_size_limit, 64))

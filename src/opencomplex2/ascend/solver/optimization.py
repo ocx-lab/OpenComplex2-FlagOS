@@ -9,7 +9,6 @@ from .numerics import InvalidCandidate, NonFiniteTrial
 
 
 def run_phase(optimizer, params, gradient_closure, value_closure, *, outer, rtol, diagnostics):
-
     def value():
         result = value_closure()
         v = float(result.detach() if torch.is_tensor(result) else result)

@@ -5,33 +5,26 @@ from __future__ import annotations
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
-from typing import NamedTuple, TypedDict
+from typing import TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
 
+from ._atoms import Atom, AtomSite, ChainInfo
 from .chemistry import RES_TO_ID
-from .features import ChainInfo
 from .mmcif import chain_id, mmcif_lines
 
-
-class Atom(NamedTuple):
-    """One exported atom. Residue numbers start at one in each chain."""
-
-    chain_id: str
-    res_id: int
-    res_name: str
-    atom_name: str
-    element: str
-    hetero: bool
+__all__ = ["Atom", "Metrics", "Prediction", "PredictionSummary"]
 
 
 @dataclass(frozen=True)
 class Metrics:
     """Reconstruction diagnostics.
 
-    symmetry names the selected point group. ca_rg is the single-chain
-    Cα radius of gyration in Å when available.
+    The selected solver start determines solve_loss and the point group
+    family (symmetry). The fraction of counted bonds with lengths in [1, 2] Å
+    is valid_bonds_ratio, or zero if none were counted. For a single chain,
+    ca_rg gives the Cα radius of gyration in Å when available.
     """
 
     solve_loss: float
@@ -54,12 +47,23 @@ class PredictionSummary(TypedDict):
     ca_rg: float | None
 
 
-@dataclass(frozen=True, eq=False, repr=False, kw_only=True)
+@dataclass(frozen=True, eq=False, repr=False, kw_only=True, init=False)
 class Prediction:
-    """One sample, numbered from zero within its request.
+    """One structure returned by `Model.predict` or `Model.sample`.
 
-    Read-only float32 coordinates have shape [atom, xyz] in Å before rounding.
-    Row i describes atoms[i] and corresponds to mmCIF atom site i + 1.
+    Attributes
+    ----------
+    request_seed, sample_index : int
+        Request seed and zero-based sample index for recomputation.
+    sp_size, spread, n_tokens : int
+        Parallel grid width, active spread code and token count for this sample.
+    metrics : Metrics
+        Reconstruction diagnostics for the selected solver start.
+    atoms : tuple of Atom
+        Atom identities in mmCIF row order.
+    coordinates : ndarray
+        Read-only float32 array of shape (n_atoms, 3) in Å before rounding.
+        Row `i` describes `atoms[i]` and corresponds to mmCIF atom site `i + 1`.
     """
 
     request_seed: int
@@ -71,6 +75,36 @@ class Prediction:
     atoms: tuple[Atom, ...]
     coordinates: NDArray[np.float32]
     _chains: tuple[ChainInfo, ...]
+
+    def __init__(self) -> None:
+        raise TypeError("Use Model.predict() or Model.sample() to obtain a Prediction")
+
+    @classmethod
+    def _create(
+        cls,
+        *,
+        request_seed: int,
+        sample_index: int,
+        sp_size: int,
+        spread: int,
+        n_tokens: int,
+        metrics: Metrics,
+        atoms: tuple[Atom, ...],
+        coordinates: NDArray[np.float32],
+        chains: tuple[ChainInfo, ...],
+    ) -> Prediction:
+        result = object.__new__(cls)
+        coordinates.setflags(write=False)
+        object.__setattr__(result, "request_seed", request_seed)
+        object.__setattr__(result, "sample_index", sample_index)
+        object.__setattr__(result, "sp_size", sp_size)
+        object.__setattr__(result, "spread", spread)
+        object.__setattr__(result, "n_tokens", n_tokens)
+        object.__setattr__(result, "metrics", metrics)
+        object.__setattr__(result, "atoms", atoms)
+        object.__setattr__(result, "coordinates", coordinates)
+        object.__setattr__(result, "_chains", chains)
+        return result
 
     def __repr__(self) -> str:
         fields = ", ".join(f"{key}={value!r}" for key, value in self.summary().items())
@@ -107,9 +141,9 @@ class Prediction:
 
 def export_atoms(
     dense: NDArray[np.float32],
-    asu_atoms: list[list[tuple[int, int, str, str, str, int, int]]],
+    asu_atoms: list[list[AtomSite]],
 ) -> tuple[tuple[Atom, ...], NDArray[np.float32]]:
-    """Gather [token, symmetry copy, slot, xyz] into compact rows in output order.
+    """Gather [token, symmetry copy, dense slot, xyz] into [atom, xyz] rows in Å.
 
     The asymmetric unit lists atoms in residue and chemical component order.
     Each global copy gets a fresh set of chain identifiers.
@@ -121,9 +155,10 @@ def export_atoms(
     for copy_index in range(copies):
         for chain_index, chain in enumerate(asu_atoms):
             asym_id = chain_id(copy_index * len(asu_atoms) + chain_index)
-            for res_id, _, res_name, name, element, token, slot in chain:
-                coordinates[len(atoms)] = dense[token, copy_index, slot]
-                hetero = not RES_TO_ID.get(res_name)
-                atoms.append(Atom(asym_id, res_id, res_name, name, element, hetero))
-    coordinates.setflags(write=False)
+            for site in chain:
+                coordinates[len(atoms)] = dense[site.token, copy_index, site.slot]
+                hetero = not RES_TO_ID.get(site.res_name)
+                atoms.append(
+                    Atom(asym_id, site.res_id, site.res_name, site.atom_name, site.element, hetero)
+                )
     return tuple(atoms), coordinates

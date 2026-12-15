@@ -16,7 +16,7 @@ from opencomplex2.network import PivotalAttention, pivotal_attention_chunk
 
 
 def test_device_selects_precompiled_kernels(tmp_path):
-    with patch.object(cli, "load_model") as loader:
+    with patch("opencomplex2.model.load_model") as loader:
         cli.main(["--device", "flagos:3", "--protein", "AG", "--out-dir", str(tmp_path)])
         assert loader.call_args.kwargs == {"device": "flagos:3", "compile": False, "sp_size": 1}
     checkpoint = tmp_path / "dummy.pt"

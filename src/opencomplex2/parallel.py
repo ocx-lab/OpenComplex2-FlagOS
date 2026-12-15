@@ -12,12 +12,12 @@ from torch.distributed.device_mesh import DeviceMesh
 class PairGrid:
     """Rank (r, c) owns the (i, k) pair tile. Only the pivot j spans the full sequence."""
 
-    def __init__(self, n: int, device: torch.device, mesh: DeviceMesh | None = None):
+    def __init__(self, n: int, device: torch.device, mesh: DeviceMesh | None = None) -> None:
         self.n, self.mesh = n, mesh
         size = mesh.size(0) if mesh is not None else 1
         coordinate = mesh.get_coordinate() if mesh is not None else (0, 0)
         if coordinate is None:
-            raise RuntimeError("This rank does not belong to the OC2 process grid.")
+            raise RuntimeError("This rank does not belong to the OC2 process grid")
         r, c = coordinate
         self.rank, self.peer = r * size + c, c * size + r
         self.block = b = (n + size - 1) // size
@@ -60,8 +60,8 @@ class PairGrid:
         return z.transpose(0, 1)
 
 
-def setup_grid(device: torch.device, sp_size: int) -> tuple[torch.device, DeviceMesh | None]:
-    """Join torchrun's world, or reuse an initialized group owned by the application."""
+def grid_device(device: torch.device, sp_size: int) -> torch.device:
+    """Resolve the launch size and local device without joining a process group."""
     world = 1
     if dist.is_initialized():
         world = dist.get_world_size()
@@ -69,7 +69,7 @@ def setup_grid(device: torch.device, sp_size: int) -> tuple[torch.device, Device
         world = int(os.environ["WORLD_SIZE"])
     if world != sp_size**2:
         raise ValueError(
-            f"sp_size={sp_size} requires {sp_size**2} processes launched with torchrun."
+            f"sp_size={sp_size} requires {sp_size**2} processes launched with torchrun"
         )
     if device.type == "flagos":
         index = (
@@ -81,14 +81,17 @@ def setup_grid(device: torch.device, sp_size: int) -> tuple[torch.device, Device
             index = torch.accelerator.current_device_index()
         torch.accelerator.set_device_index(index)
         device = torch.device("flagos", index)
-    if world == 1:
-        return device, None
+    if world > 1 and device.type == "cuda" and "LOCAL_RANK" in os.environ:
+        return torch.device("cuda", int(os.environ["LOCAL_RANK"]))
+    return device
+
+
+def setup_grid(device: torch.device, sp_size: int) -> DeviceMesh | None:
+    """Join torchrun's world, or reuse an initialized group owned by the application."""
+    if sp_size == 1:
+        return None
 
     if device.type == "cuda":
-        if "LOCAL_RANK" in os.environ:
-            device = torch.device("cuda", int(os.environ["LOCAL_RANK"]))
-        elif device.index is None:
-            device = torch.device("cuda", torch.cuda.current_device())
         torch.cuda.set_device(device)
     if not dist.is_initialized():
         if device.type == "cuda":
@@ -112,4 +115,4 @@ def setup_grid(device: torch.device, sp_size: int) -> tuple[torch.device, Device
                 if dist.get_rank() in peers:
                     mesh.transpose_pair = Collective(group, device)
     dist.barrier()
-    return device, mesh
+    return mesh

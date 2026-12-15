@@ -6,6 +6,7 @@ import torch
 from torch import Tensor
 
 from .constants import GEOM_DIM, NUM_SLOTS
+from .features import Features
 from .network import OC2Denoiser, chunk_slices
 from .options import InferenceOptions
 
@@ -19,7 +20,7 @@ def _sigmoid_alpha_bar() -> Tensor:
     return ((s[-1] - s) / (s[-1] - s[0])).float()
 
 
-def _mask_geometry_(geometry: Tensor, features: dict) -> Tensor:
+def _mask_geometry_(geometry: Tensor, features: Features) -> Tensor:
     """Zero absent slots and keep only distances for achiral reference tokens."""
     grid = features["grid"]
     slots = geometry.view(grid.block, grid.block, NUM_SLOTS, 4)
@@ -31,7 +32,7 @@ def _mask_geometry_(geometry: Tensor, features: dict) -> Tensor:
 @torch.no_grad()
 def sample_geometry(
     model: OC2Denoiser,
-    feats: dict,
+    features: Features,
     *,
     spread: int,
     options: InferenceOptions,
@@ -43,18 +44,18 @@ def sample_geometry(
     representation. Self-conditioning feeds back one anchor distance channel
     per pair across both iterations and noise levels.
     """
-    grid = feats["grid"]
-    device, n = feats["tau"].device, grid.block
+    grid = features["grid"]
+    device, n = features["tau"].device, grid.block
     chunk_size = options.chunk_size
     if chunk_size is None and grid.n > 512:
         chunk_size = 256  # The pivot axis still spans the full sequence.
 
     alpha_bars = _sigmoid_alpha_bar().to(device)
     # Unpaired attention is local to one alignment group. True means allowed.
-    unpaired_bias = (feats["unpaired_mask"].float() - 1.0)[..., None] * 1e9
-    anchor_index = feats["anchor_ch"][None, grid.j, None].expand(n, -1, 1)
+    unpaired_bias = (features["unpaired_mask"].float() - 1.0)[..., None] * 1e9
+    anchor_index = features["anchor_ch"][None, grid.j, None].expand(n, -1, 1)
 
-    paired, unpaired = feats["msa_paired"], feats["msa_unpaired"]
+    paired, unpaired = features["msa_paired"], features["msa_unpaired"]
     accelerated = device.type == "flagos"
     if accelerated:
         from .ascend.rng import randn
@@ -69,15 +70,15 @@ def sample_geometry(
     while True:
         ab_t = alpha_bars[t]
         time_embedding = model.time_embedding(ab_t)
-        passes_left = options.self_cond_iters
+        raw_x0 = None
         initial = None
-        while True:
+        for pass_index in range(options.self_cond_iters):
             if initial is None:
                 initial = model.embedder(
                     x_t,
-                    feats["tau"],
-                    feats["bonds"],
-                    feats["count"],
+                    features["tau"],
+                    features["bonds"],
+                    features["count"],
                     spread,
                     model.work_dtype,
                     grid,
@@ -85,7 +86,7 @@ def sample_geometry(
                 )
             # Each self-conditioning pass mutates its tile. Reuse the original
             # on the final pass and release it before sampling the next noise.
-            if accelerated and passes_left > 1:
+            if accelerated and pass_index + 1 < options.self_cond_iters:
                 z = initial.clone()
             else:
                 z, initial = initial, None
@@ -102,13 +103,11 @@ def sample_geometry(
             )
             del z
             anchor_distances = torch.gather(raw_x0, -1, anchor_index)
-            passes_left -= 1
-            if passes_left == 0:
-                break
-            # Between passes only the anchor distances are needed.
-            del raw_x0
+            if pass_index + 1 < options.self_cond_iters:
+                raw_x0 = None
 
-        pred_x0 = _mask_geometry_(raw_x0.float(), feats)
+        assert raw_x0 is not None
+        pred_x0 = _mask_geometry_(raw_x0.float(), features)
         del raw_x0
         if t == 0:
             return pred_x0

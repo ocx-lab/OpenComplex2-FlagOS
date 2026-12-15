@@ -4,12 +4,21 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass, field
-from typing import TypeAlias
+from typing import TypeAlias, TypedDict
 
 import numpy as np
 import torch
+from torch.distributed.device_mesh import DeviceMesh
 
-from .chemistry import RES_TO_ID, RESIDUE_TEMPLATES, modified_template, parse_smiles
+from ._atoms import AtomSite, ChainInfo
+from .chemistry import (
+    RES_TO_ID,
+    RESIDUE_TEMPLATES,
+    _AtomGraph,
+    _AtomSlot,
+    modified_template,
+    parse_smiles,
+)
 from .constants import DENSE_ATOMS, NUM_SLOTS, SLOT_SIZE
 from .inputs import Complex, Ligand, Protein, expanded_chains
 from .msa import Alignments, Entity, Track, sample_alignments
@@ -28,19 +37,42 @@ class _Token:
     chain_idx: int
     entity_id: int
     msa_col: int
-    atoms: tuple[tuple[str, str, int, int], ...]  # name, element, export order, sparse slot
+    atoms: tuple[_AtomSlot, ...]
     intra_bonds: tuple[tuple[int, int], ...]
     achiral: bool = False
 
 
-@dataclass(frozen=True)
-class ChainInfo:
-    """One output chain. Copies share a chemical entity even with separate MSA columns."""
+class _AtomFeatures(TypedDict):
+    """Map the model's sparse slots to dense solver slots. Both masks mark occupied slots with 1."""
 
-    entity_id: int
-    kind: str
-    residues: tuple[str, ...]
-    cyclic: bool
+    bonds: torch.Tensor  # [local row, local column] bond classes
+    sparse_exists: torch.Tensor  # [motif, sparse slot]
+    atom_indices: torch.Tensor  # [motif, dense slot] -> sparse slot or -1 for padding
+    dense_exists: torch.Tensor  # [motif, dense slot]
+    asu_atoms: list[list[AtomSite]]  # [chain][atom] in export order
+    motif_bonds: list[tuple[int, int, int, int]]  # (motif i, motif j, slot i, slot j)
+    chains: list[ChainInfo]
+
+
+class Features(_AtomFeatures):
+    """One sample shared by diffusion and reconstruction. Each motif is one network token.
+
+    Both tau[motif, position] and the MSA tracks [row, motif, position] have
+    two positions per motif. An absent second position is zero-padded.
+    """
+
+    grid: PairGrid
+    n_tokens: int
+    sym_multiplier: int
+    tau: torch.Tensor
+    count: torch.Tensor  # [motif] number of symmetry copies
+    anchor_ch: torch.Tensor  # [motif] flattened distance channel of the first atom
+    achiral_mask: torch.Tensor  # [motif] 1 keeps only distances in this reference frame
+    single_atom: torch.Tensor  # [motif] true for a token representing one atom
+    entity_id: torch.Tensor  # [motif]
+    msa_paired: dict[str, torch.Tensor]
+    msa_unpaired: dict[str, torch.Tensor]
+    unpaired_mask: torch.Tensor  # [local row, global column] true within one MSA group
 
 
 @dataclass
@@ -51,26 +83,34 @@ class _Graph:
     intervals: list[_Interval] = field(default_factory=list)
     chains: list[ChainInfo] = field(default_factory=list)
 
-    def add_atoms(self, atoms, bonds, name, res_idx, chain_idx, entity_id, msa_col) -> None:
+    def add_atoms(
+        self,
+        graph: _AtomGraph,
+        name: str,
+        res_idx: int,
+        chain_idx: int,
+        entity_id: int,
+        msa_col: int,
+    ) -> None:
         """Modified residues and ligands contribute one token per heavy atom."""
         start = len(self.tokens)
-        for order, (atom_name, element, type_id, achiral) in enumerate(atoms):
-            atom = (atom_name, element, order, 0)
+        for order, atom in enumerate(graph.atoms):
+            slot = _AtomSlot(atom.name, atom.element, order, sparse_slot=0)
             self.tokens.append(
                 _Token(
                     "atom",
-                    type_id,
+                    atom.type_id,
                     name,
                     res_idx,
                     chain_idx,
                     entity_id,
                     msa_col,
-                    (atom,),
+                    (slot,),
                     (),
-                    achiral,
+                    atom.achiral,
                 )
             )
-        self.bonds.extend((start + u, start + v, 0, 0, order, True) for u, v, order in bonds)
+        self.bonds.extend((start + u, start + v, 0, 0, order, True) for u, v, order in graph.bonds)
 
     def add_polymer(self, chain_idx: int, entity_id: int, entity: Entity, cyclic: bool) -> None:
         """Connect the tail of each residue to the head of the next one."""
@@ -79,7 +119,7 @@ class _Graph:
             start = len(self.tokens)
             column = entity.columns.start + pos
             if name in RESIDUE_TEMPLATES:
-                atoms, bonds, tail, head = RESIDUE_TEMPLATES[name]
+                template = RESIDUE_TEMPLATES[name]
                 self.tokens.append(
                     _Token(
                         entity.kind,
@@ -89,17 +129,17 @@ class _Graph:
                         chain_idx,
                         entity_id,
                         column,
-                        atoms,
-                        bonds,
+                        template.atoms,
+                        template.bonds,
                     )
                 )
-                heads.append((start, head))
-                tails.append((start, tail))
+                heads.append((start, template.head))
+                tails.append((start, template.tail))
             else:
-                atoms, bonds, nitrogen, carbon = modified_template(name)
-                self.add_atoms(atoms, bonds, name, pos + 1, chain_idx, entity_id, column)
-                heads.append((start + nitrogen, 0))
-                tails.append((start + carbon, 0))
+                modified = modified_template(name)
+                self.add_atoms(modified.graph, name, pos + 1, chain_idx, entity_id, column)
+                heads.append((start + modified.head, 0))
+                tails.append((start + modified.tail, 0))
         if cyclic:
             heads.append(heads[0])
         for (u, a), (v, b) in zip(tails, heads[1:], strict=False):
@@ -122,7 +162,7 @@ class _Graph:
 def _tokenize(target: Complex, alignments: Alignments, smiles_rng: random.Random) -> _Graph:
     graph = _Graph()
     # Reuse the same stereochemistry across copies within this sample only.
-    ligands = {}
+    ligands: dict[str, _AtomGraph] = {}
     output_entities: dict[tuple[str, str, bool], int] = {}
     for chain_idx, chain in enumerate(expanded_chains(target)):
         start = len(graph.tokens)
@@ -138,8 +178,9 @@ def _tokenize(target: Complex, alignments: Alignments, smiles_rng: random.Random
         if isinstance(chain, Ligand):
             if chain.smiles not in ligands:
                 ligands[chain.smiles] = parse_smiles(chain.smiles, smiles_rng.getrandbits(31))
-            atoms, bonds = ligands[chain.smiles]
-            graph.add_atoms(atoms, bonds, "UNL", 1, chain_idx, entity_id, entity.columns.start)
+            graph.add_atoms(
+                ligands[chain.smiles], "UNL", 1, chain_idx, entity_id, entity.columns.start
+            )
         else:
             graph.add_polymer(chain_idx, entity_id, entity, cyclic)
         graph.add_intervals(start, 2 if isinstance(chain, Protein) else 1, cyclic)
@@ -198,13 +239,13 @@ def _compress(intervals: list[_Interval], budget: int) -> list[_Interval]:
 
 def _pack_atoms(
     graph: _Graph, motifs: list[_Interval], grid: PairGrid, device: torch.device
-) -> dict:
-    """Map the model's 134 sparse slots to the solver's 32 dense slots per motif."""
+) -> _AtomFeatures:
+    """Map between the model's 134 sparse slots and the solver's 32 dense slots per motif."""
     n_tokens = len(motifs)
     sparse_exists = torch.zeros((n_tokens, NUM_SLOTS), dtype=torch.float32)
     atom_indices = torch.full((n_tokens, DENSE_ATOMS), -1, dtype=torch.long)
     token_to_motif: list[tuple[int, int]] = [(-1, 0)] * len(graph.tokens)
-    asu_atoms = [[] for _ in graph.chains]
+    asu_atoms: list[list[AtomSite]] = [[] for _ in graph.chains]
     intra_bonds = []
     for motif, (start, end, max_size) in enumerate(motifs):
         stride = DENSE_ATOMS // max_size
@@ -212,13 +253,21 @@ def _pack_atoms(
         for pos, token in enumerate(graph.tokens[start : end + 1]):
             dense_base, sparse_base = pos * stride, pos * SLOT_SIZE
             token_to_motif[start + pos] = (motif, dense_base)
-            for offset, (name, element, order, slot) in enumerate(token.atoms):
+            for offset, atom in enumerate(token.atoms):
                 dense = dense_base + offset
-                sparse = 0 if token.kind == "atom" else sparse_base + slot
+                sparse = 0 if token.kind == "atom" else sparse_base + atom.sparse_slot
                 atom_indices[motif, dense] = sparse
                 sparse_exists[motif, sparse] = 1.0
                 asu_atoms[token.chain_idx].append(
-                    (token.res_idx, order, token.res_name, name, element, motif, dense)
+                    AtomSite(
+                        token.res_idx,
+                        atom.export_order,
+                        token.res_name,
+                        atom.name,
+                        atom.element,
+                        motif,
+                        dense,
+                    )
                 )
             local_bonds.update((dense_base + u, dense_base + v) for u, v in token.intra_bonds)
         if start < end:
@@ -259,13 +308,9 @@ def prepare_features(
     compress_target: int | None,
     device: torch.device,
     smiles_rng: random.Random,
-    mesh,
-) -> dict:
-    """Build one sample. Each motif supplies up to two residue positions to the network.
-
-    MSA tensors have shape [row, motif, position]. A missing second position is zero.
-    unpaired_mask[i, j] allows attention between positions in the same MSA group.
-    """
+    mesh: DeviceMesh | None,
+) -> Features:
+    """Build one sample with up to two residue positions per motif."""
     graph = _tokenize(target, alignments, smiles_rng)
     paired, unpaired, group_ids = sample_alignments(alignments)
     tokens = graph.tokens
@@ -302,7 +347,7 @@ def prepare_features(
         "tau": torch.tensor(residue_types, device=device, dtype=torch.long),
         "count": torch.full((n_tokens,), target.sym, device=device, dtype=torch.long),
         "anchor_ch": torch.tensor(
-            [t.atoms[0][3] * 4 + 3 for t in first], device=device, dtype=torch.long
+            [t.atoms[0].sparse_slot * 4 + 3 for t in first], device=device, dtype=torch.long
         ),
         "achiral_mask": torch.tensor(
             [float(t.achiral) for t in first], device=device, dtype=torch.float32

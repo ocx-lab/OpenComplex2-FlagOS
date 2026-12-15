@@ -13,3 +13,6 @@ outputs/
 src/opencomplex2/ascend/lib/
 runs/
 *.ckpt
+/prediction.cif
+/msa_cache/
+/msa_db/

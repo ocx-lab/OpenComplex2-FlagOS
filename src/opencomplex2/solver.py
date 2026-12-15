@@ -14,6 +14,7 @@ from scipy.optimize import linear_sum_assignment
 
 from .chemistry import AMINO_ACIDS
 from .constants import DENSE_ATOMS, NUM_SLOTS
+from .features import Features
 from .parallel import PairGrid
 from .prediction import Atom, Metrics, Prediction, export_atoms
 
@@ -149,6 +150,10 @@ def _initial_coordinates(n, device, offset, grid):
     return coords, quat
 
 
+class _NaNLoss(FloatingPointError):
+    """The loss for this start is undefined. Other starts can still converge."""
+
+
 def _solve_single_start(
     target_xyzd: torch.Tensor,
     exists_mask: torch.Tensor,
@@ -223,7 +228,7 @@ def _solve_single_start(
             if grid.mesh is not None:
                 dist.all_reduce(loss.detach())
             if torch.isnan(loss):
-                raise ValueError("Solver NaN loss")
+                raise _NaNLoss("Solver NaN loss")
             loss.backward()
             if grid.mesh is not None:
                 dist.all_reduce(base_coords.grad)
@@ -319,25 +324,25 @@ def _starts(copies: int, device: torch.device) -> Iterator[tuple[str, torch.Tens
                 yield symmetry, rotations, offset
 
 
-def _solve(dense_xyzd: torch.Tensor, feats: dict) -> tuple[torch.Tensor, float, str]:
+def _solve(dense_xyzd: torch.Tensor, features: Features) -> tuple[torch.Tensor, float, str]:
     """Keep the lowest-loss start in full float32 precision on every rank."""
     best = None
     last_error = None
     previous_precision = torch.get_float32_matmul_precision()
     torch.set_float32_matmul_precision("highest")
     try:
-        starts = _starts(feats["sym_multiplier"], dense_xyzd.device)
+        starts = _starts(features["sym_multiplier"], dense_xyzd.device)
         if dense_xyzd.device.type == "flagos":
             from .ascend.solver.wave import solve
 
             if dense_xyzd.numel():
                 target, w_xyz, w_d = _geometry_target(
                     dense_xyzd,
-                    feats["dense_exists"],
-                    feats["achiral_mask"],
-                    feats["single_atom"],
-                    feats["entity_id"],
-                    feats["grid"],
+                    features["dense_exists"],
+                    features["achiral_mask"],
+                    features["single_atom"],
+                    features["entity_id"],
+                    features["grid"],
                 )
             else:
                 # A small assembly can leave the last grid row or column empty.
@@ -347,26 +352,25 @@ def _solve(dense_xyzd: torch.Tensor, feats: dict) -> tuple[torch.Tensor, float, 
                 target,
                 w_xyz,
                 w_d,
-                feats["dense_exists"],
-                feats["grid"],
+                features["dense_exists"],
+                features["grid"],
                 _initial_coordinates,
                 _quat_to_rotmat,
-                evidence=feats.get("evidence"),
+                evidence=features.get("evidence"),
             )
         for symmetry, rotations, offset in starts:
             try:
                 coords, loss = _solve_single_start(
                     dense_xyzd,
-                    feats["dense_exists"],
-                    feats["achiral_mask"],
-                    feats["single_atom"],
-                    feats["entity_id"],
+                    features["dense_exists"],
+                    features["achiral_mask"],
+                    features["single_atom"],
+                    features["entity_id"],
                     rotations,
                     offset,
-                    feats["grid"],
+                    features["grid"],
                 )
-            except Exception as exc:
-                # A failed start can still be followed by a successful fit.
+            except _NaNLoss as exc:
                 last_error = exc
                 continue
             if best is None or loss < best[1]:
@@ -377,8 +381,6 @@ def _solve(dense_xyzd: torch.Tensor, feats: dict) -> tuple[torch.Tensor, float, 
         torch.set_float32_matmul_precision(previous_precision)
 
     if best is None:
-        if isinstance(last_error, torch.OutOfMemoryError):
-            raise last_error
         raise RuntimeError("All structure solver starts failed") from last_error
     return best
 
@@ -401,7 +403,7 @@ def _ca_radius(atoms: tuple[Atom, ...], coordinates: NDArray[np.float32]) -> flo
 
 def reconstruct(
     pred_x0: torch.Tensor,
-    feats: dict,
+    features: Features,
     *,
     request_seed: int,
     sample_index: int,
@@ -414,29 +416,31 @@ def reconstruct(
     Trim grid padding, gather the occupied atom slots and zero unused entries
     before fitting the full structure across all ranks.
     """
-    grid = feats["grid"]
-    n_rows = len(feats["atom_indices"][grid.rows])
-    slots = feats["atom_indices"][grid.cols]
+    grid = features["grid"]
+    n_rows = len(features["atom_indices"][grid.rows])
+    slots = features["atom_indices"][grid.cols]
     if pred_x0.device.type == "flagos" and (n_rows == 0 or len(slots) == 0):
         dense_xyzd = pred_x0.new_empty((n_rows, len(slots), DENSE_ATOMS, 4))
     else:
         indices = slots.clamp_min(0)[None, :, :, None].expand(n_rows, -1, -1, 4)
         tile = pred_x0[:n_rows, : len(slots)].unflatten(-1, (NUM_SLOTS, 4))
         dense_xyzd = torch.gather(tile, 2, indices).mul_(
-            feats["dense_exists"][None, grid.cols, :, None]
+            features["dense_exists"][None, grid.cols, :, None]
         )
 
-    best_coords, loss, symmetry = _solve(dense_xyzd, feats)
+    best_coords, loss, symmetry = _solve(dense_xyzd, features)
     if grid.rank != 0:
         return None
-    dense, valid_ratio = _assign_symmetric_copies(best_coords.cpu().numpy(), feats["motif_bonds"])
-    atoms, coordinates = export_atoms(dense, feats["asu_atoms"])
-    return Prediction(
+    dense, valid_ratio = _assign_symmetric_copies(
+        best_coords.cpu().numpy(), features["motif_bonds"]
+    )
+    atoms, coordinates = export_atoms(dense, features["asu_atoms"])
+    return Prediction._create(
         request_seed=request_seed,
         sample_index=sample_index,
         sp_size=sp_size,
         spread=spread,
-        n_tokens=feats["n_tokens"],
+        n_tokens=features["n_tokens"],
         metrics=Metrics(
             solve_loss=float(loss),
             valid_bonds_ratio=float(valid_ratio),
@@ -445,5 +449,5 @@ def reconstruct(
         ),
         atoms=atoms,
         coordinates=coordinates,
-        _chains=tuple(feats["chains"]) * feats["sym_multiplier"],
+        chains=tuple(features["chains"]) * features["sym_multiplier"],
     )

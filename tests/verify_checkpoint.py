@@ -75,6 +75,8 @@ def check_output(checkpoint: Path, device: str, output: Path, sp_size: int) -> N
             if sample is not None or direct is not None:
                 raise RuntimeError("Worker materialized a prediction.")
             continue
+        if sample is None or direct is None:
+            raise RuntimeError(f"Missing prediction at index {i}.")
         if sample.sample_index != i or sample.spread != (37, 41)[i]:
             raise RuntimeError(f"Unexpected sample metadata at index {i}.")
         if sample.atoms != direct.atoms or sample.summary() != direct.summary():
