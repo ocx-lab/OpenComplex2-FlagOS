@@ -3,10 +3,21 @@
 from __future__ import annotations
 
 import os
+from typing import TYPE_CHECKING, Protocol, cast
 
 import torch
 import torch.distributed as dist
 from torch.distributed.device_mesh import DeviceMesh
+
+if TYPE_CHECKING:
+    from .ascend.collectives import Collective
+
+
+class _FlagOSMesh(Protocol):
+    """Extra communicators attached by setup_grid on FlagOS ranks."""
+
+    collectives: tuple[Collective, ...]
+    transpose_pair: Collective  # Only off-diagonal ranks exchange tiles.
 
 
 class PairGrid:
@@ -41,7 +52,7 @@ class PairGrid:
             return x
         x = x.movedim(dim, 0).contiguous()
         if x.device.type == "flagos":
-            full = self.mesh.collectives[axis].gather(x)
+            full = cast(_FlagOSMesh, self.mesh).collectives[axis].gather(x)
         else:
             full = x.new_empty((self.block * self.mesh.size(axis), *x.shape[1:]))
             dist.all_gather_into_tensor(full, x, group=self.mesh.get_group(axis))
@@ -50,7 +61,8 @@ class PairGrid:
     def transpose(self, z: torch.Tensor) -> torch.Tensor:
         if self.rank != self.peer:
             if z.device.type == "flagos":
-                return self.mesh.transpose_pair.exchange(z).transpose(0, 1)
+                assert self.mesh is not None
+                return cast(_FlagOSMesh, self.mesh).transpose_pair.exchange(z).transpose(0, 1)
             other = torch.empty_like(z)
             ops = [dist.P2POp(dist.isend, z, self.peer), dist.P2POp(dist.irecv, other, self.peer)]
             requests = dist.batch_isend_irecv(ops)
@@ -106,13 +118,14 @@ def setup_grid(device: torch.device, sp_size: int) -> DeviceMesh | None:
     if device.type == "flagos":
         from .ascend.collectives import Collective
 
-        mesh.collectives = tuple(Collective(mesh.get_group(i), device) for i in (0, 1))
+        flag_mesh = cast(_FlagOSMesh, mesh)
+        flag_mesh.collectives = tuple(Collective(mesh.get_group(i), device) for i in (0, 1))
         # Every rank creates the subgroups in the same order, once per load.
         for row in range(sp_size):
             for col in range(row + 1, sp_size):
                 peers = [row * sp_size + col, col * sp_size + row]
                 group = dist.new_group(peers)
                 if dist.get_rank() in peers:
-                    mesh.transpose_pair = Collective(group, device)
+                    flag_mesh.transpose_pair = Collective(group, device)
     dist.barrier()
     return mesh

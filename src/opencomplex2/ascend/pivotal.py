@@ -34,6 +34,7 @@ class Pivotal:
         }
 
     def _run(self, tensors):
+        assert self.layout is not None
         families = tuple((x,) for x in tensors)
         with torch.autocast("flagos", dtype=torch.bfloat16):
             self.forward.check(families, self.layout, self.mask, False)

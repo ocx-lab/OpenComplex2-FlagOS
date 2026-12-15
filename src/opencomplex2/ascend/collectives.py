@@ -2,15 +2,10 @@
 
 import ctypes
 import weakref
+from importlib import import_module
 
 import torch
 import torch.distributed as dist
-from flagcx.api import (
-    FLAGCX_UNIQUE_ID_BYTES,
-    FLAGCXLibrary,
-    flagcxDataTypeEnum,
-    flagcxRedOpTypeEnum,
-)
 
 from ._native import current_acl_stream_handle
 
@@ -19,7 +14,10 @@ class Collective:
     """One per grid axis. The PyTorch group bootstraps the native communicator."""
 
     def __init__(self, group, device):
-        self.api = api = FLAGCXLibrary()
+        flagcx = import_module("flagcx.api")
+        self.api = api = flagcx.FLAGCXLibrary()
+        self.data_type = flagcx.flagcxDataTypeEnum
+        self.red_op = flagcx.flagcxRedOpTypeEnum
         self.device = device
         self.size = dist.get_world_size(group)
         self.rank = dist.get_rank(group)
@@ -27,7 +25,7 @@ class Collective:
             uid = bytes(api.flagcxGetUniqueId())
             buffer = torch.tensor(list(uid), dtype=torch.uint8, device=device)
         else:
-            buffer = torch.empty(FLAGCX_UNIQUE_ID_BYTES, dtype=torch.uint8, device=device)
+            buffer = torch.empty(flagcx.FLAGCX_UNIQUE_ID_BYTES, dtype=torch.uint8, device=device)
         torch.accelerator.synchronize()
         dist.broadcast(buffer, group=group, group_src=0)
         unique = api.unique_id_from_bytes(bytes(buffer.cpu().tolist()))
@@ -51,7 +49,7 @@ class Collective:
             x.data_ptr(),
             out.data_ptr(),
             x.numel(),
-            flagcxDataTypeEnum.from_torch(x.dtype),
+            self.data_type.from_torch(x.dtype),
             self.comm,
             self.stream,
         )
@@ -63,8 +61,8 @@ class Collective:
             x.data_ptr(),
             x.data_ptr(),
             x.numel(),
-            flagcxDataTypeEnum.from_torch(x.dtype),
-            flagcxRedOpTypeEnum.flagcxSum,
+            self.data_type.from_torch(x.dtype),
+            self.red_op.flagcxSum,
             self.comm,
             self.stream,
         )
@@ -74,7 +72,7 @@ class Collective:
         y = torch.empty_like(x)
         args = (
             x.numel(),
-            flagcxDataTypeEnum.from_torch(x.dtype),
+            self.data_type.from_torch(x.dtype),
             1 - self.rank,
             self.comm,
             self.stream,

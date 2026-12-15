@@ -11,7 +11,7 @@ from opencomplex2.ascend._native import all_true
 from opencomplex2.ascend.pivotal import Pivotal
 from opencomplex2.ascend.rng import CANNRandomStream, randn, use_stream
 from opencomplex2.ascend.solver.communication import make_request, reduce_requests
-from opencomplex2.ascend.solver.lbfgs_device_scalar import LBFGS
+from opencomplex2.ascend.solver.lbfgs_device_scalar import LBFGS, _strong_wolfe
 from opencomplex2.network import PivotalAttention, pivotal_attention_chunk
 
 
@@ -31,6 +31,28 @@ def test_checkpoint_keeps_resolved_flagos_device(tmp_path):
     register.assert_called_once_with()
     resolve.assert_called_once_with(local, 2)
     assert backend is local
+
+
+def test_flagos_requires_optional_plugin():
+    from opencomplex2.ascend import register
+
+    with (
+        patch.dict("sys.modules", {"torch_fl": None}),
+        pytest.raises(RuntimeError, match="Torch-FL"),
+    ):
+        register()
+
+
+def test_missing_device_guard_only_affects_flagos(monkeypatch):
+    from opencomplex2.randomness import sample_randomness
+
+    monkeypatch.delattr(torch.accelerator, "device_index", raising=False)
+    with sample_randomness(42, 0, 0, torch.device("cpu"), world_size=1):
+        assert torch.initial_seed() == 42
+    device = SimpleNamespace(type="flagos", index=0)
+    with pytest.raises(RuntimeError, match="PyTorch 2.10"):
+        with sample_randomness(42, 0, 0, device, world_size=1):
+            pass
 
 
 def test_indexed_cann_stream_replays_per_rank():
@@ -118,6 +140,26 @@ def test_fused_projection_order_and_padding():
     expected = torch.zeros_like(x)
     layer(x, grid, attn_fn=pivotal_attention_chunk, chunk_size=None, online_qkv=False, out=expected)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    layer.ascend_pivotal = op
+    out = torch.ones_like(x)
+    layer(x, grid, attn_fn=pivotal_attention_chunk, chunk_size=None, online_qkv=False, out=out)
+    assert op.calls == 2
+    torch.testing.assert_close(out, expected + 1, rtol=0, atol=0)
+
+
+def test_fused_loss_uses_only_loss_gradient():
+    from opencomplex2.ascend.geometry import _FusedLoss
+
+    class Kernel:
+        def value_and_grad(self, c, t):
+            return c * t, c.clone(), t.clone(), t, c
+
+    c = torch.tensor(2.0, requires_grad=True)
+    t = torch.tensor(3.0, requires_grad=True)
+    loss, pred, bad = _FusedLoss.apply(c, t, Kernel())
+    assert not pred.requires_grad and not bad.requires_grad
+    (4 * loss).backward()
+    assert c.grad == 12 and t.grad == 8
 
 
 def test_packed_solver_reduces_every_packet_once():
@@ -182,6 +224,53 @@ def test_ordered_solver_batches_concurrent_candidates_and_restores_grad_mode():
         results = _schedule([2, 1, 3], evaluate)
         assert not torch.is_grad_enabled()
     assert [r[1] for r in results] == [2.0, 1.0, 3.0]
+
+
+@pytest.mark.parametrize(
+    "step,budget,accepted,evaluations,reason",
+    [
+        (0.5, 0, 0.5, 1, "line_search_budget"),
+        (4.0, 0, 0.0, 1, "line_search_budget"),
+        (1.0, 4, 1.0, 1, "strong_wolfe"),
+        (4.0, 4, 1.0, 2, "strong_wolfe"),
+    ],
+)
+def test_line_search_endpoints(step, budget, accepted, evaluations, reason):
+    # The minimum of (x - 1)^2 lies inside the bracket for an initial step of 4.
+    def objective(x, t, direction):
+        delta = x + t * direction - 1
+        grad = 2 * delta
+        slope = grad.dot(direction)
+        return float(delta.square().sum()), grad, slope, float(slope)
+
+    trace = {}
+    loss, grad, t, count = _strong_wolfe(
+        objective,
+        torch.zeros(1),
+        torch.tensor(step),
+        torch.ones(1),
+        1.0,
+        torch.tensor([-2.0]),
+        torch.tensor(-2.0),
+        max_ls=budget,
+        trace=trace,
+    )
+    assert t == accepted and loss == (accepted - 1) ** 2
+    assert grad.item() == 2 * (accepted - 1)
+    assert count == trace["function_evaluations"] == evaluations
+    assert trace["exit_reason"] == reason
+
+
+def test_lbfgs_tensor_step_preserves_fused_update():
+    x = torch.tensor([0.1, -0.7], dtype=torch.float64)
+    step = torch.tensor([0.3], dtype=x.dtype)
+    delta = torch.tensor([-0.3, 2.3], dtype=x.dtype)
+    expected = x.clone().add_(delta, alpha=float(step))
+    opt = LBFGS([x])
+    with pytest.raises(TypeError, match="closure"):
+        opt.step()
+    opt._add_grad(step, delta)
+    assert torch.equal(x, expected)
 
 
 def test_grouped_lbfgs_readback():

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import torch
 from torch import Tensor, nn
@@ -16,6 +17,9 @@ from torch.nn import functional as F
 
 from .constants import GEOM_DIM
 from .parallel import PairGrid
+
+if TYPE_CHECKING:
+    from .ascend.pivotal import Pivotal
 
 _Attention = Callable[[Tensor, Tensor, Tensor, Tensor, Tensor, float], Tensor]
 _MSA_DIM = 512
@@ -227,6 +231,8 @@ def pivotal_attention_chunk(
 class PivotalAttention(nn.Module):
     """Accumulate pivotal attention into the residual pair tile in place."""
 
+    ascend_pivotal: Pivotal | None = None
+
     def __init__(self, c_z: int, head_dim: int = 64) -> None:
         super().__init__()
         self.heads = c_z // head_dim
@@ -247,7 +253,7 @@ class PivotalAttention(nn.Module):
         online_qkv: bool,
         out: Tensor,
     ) -> None:
-        if hasattr(self, "ascend_pivotal"):
+        if self.ascend_pivotal is not None:
             out.add_(self.ascend_pivotal(self, y, grid))
             return
         n, h = y.shape[0], self.heads
@@ -363,6 +369,8 @@ class OC2Denoiser(nn.Module):
     Attribute names and module order determine checkpoint keys and the order
     of random draws during initialization.
     """
+
+    ascend_pivotal: Pivotal | None = None
 
     def __init__(self, c_z: int = 1024, num_blocks: int = 32, msa_blocks: int = 8) -> None:
         super().__init__()

@@ -86,22 +86,11 @@ def _strong_wolfe(
     ls_iter = 0
     while ls_iter < max_ls:
         if f_new > f + c1 * t * gtd or (ls_iter > 1 and f_new >= f_prev):
-            bracket = [t_prev, t]
-            bracket_f = [f_prev, f_new]
-            bracket_g = [g_prev, keep_gradient(g_new)]
-            bracket_gtd = [gtd_prev, gtd_new]
             break
         if abs(slope) <= curvature_bound:
-            bracket = [t]
-            bracket_f = [f_new]
-            bracket_g = [g_new]
             done = True
             break
         if slope >= 0:
-            bracket = [t_prev, t]
-            bracket_f = [f_prev, f_new]
-            bracket_g = [g_prev, keep_gradient(g_new)]
-            bracket_gtd = [gtd_prev, gtd_new]
             break
         min_step = t + 0.01 * (t - t_prev)
         max_step = t * 10
@@ -116,10 +105,21 @@ def _strong_wolfe(
         f_new, g_new, gtd_new, slope = evaluate(t)
         ls_func_evals += 1
         ls_iter += 1
-    if ls_iter == max_ls:
+    if done:
+        bracket = [t]
+        bracket_f = [f_new]
+        bracket_g = [g_new]
+        bracket_gtd = [gtd_new]
+    elif ls_iter >= max_ls:
         bracket = [0, t]
         bracket_f = [f, f_new]
         bracket_g = [g, g_new]
+        bracket_gtd = [gtd, gtd_new]
+    else:
+        bracket = [t_prev, t]
+        bracket_f = [f_prev, f_new]
+        bracket_g = [g_prev, keep_gradient(g_new)]
+        bracket_gtd = [gtd_prev, gtd_new]
     insuf_progress = False
     low_pos, high_pos = (0, 1) if bracket_f[0] <= bracket_f[-1] else (1, 0)
     while not done and ls_iter < max_ls:
@@ -300,14 +300,15 @@ class LBFGS(Optimizer):
             views.append(view)
         return torch.cat(views, 0)
 
-    def _add_grad(self, step_size, update) -> None:
-        step_size = _to_scalar(step_size)
+    def _add_grad(self, step_size: float | Tensor, update: Tensor) -> None:
+        # add_ takes a scalar alpha. Convert once and keep the fused update's rounding.
+        alpha = float(_to_scalar(step_size))
         offset = 0
         for p in self._params:
             if torch.is_complex(p):
                 p = torch.view_as_real(p)
             numel = p.numel()
-            p.add_(update[offset : offset + numel].view_as(p), alpha=step_size)
+            p.add_(update[offset : offset + numel].view_as(p), alpha=alpha)
             offset += numel
         if offset != self._numel():
             raise AssertionError(f"Expected offset {offset} to equal {self._numel()}")
@@ -356,13 +357,15 @@ class LBFGS(Optimizer):
             self._set_param(x)
 
     @torch.no_grad()
-    def step(self, closure):
+    def step(self, closure=None):
         """Perform a single optimization step.
 
         Args:
             closure (Callable): A closure that reevaluates the model
                 and returns the loss.
         """
+        if closure is None:
+            raise TypeError("LBFGS.step requires a closure")
         if len(self.param_groups) != 1:
             raise AssertionError(
                 f"Expected exactly one param_group, but got {len(self.param_groups)}"
@@ -498,6 +501,7 @@ class LBFGS(Optimizer):
                 _taildiag_stop_reason = "directional_derivative"
                 break
             ls_func_evals = 0
+            x_init = None
             if line_search_fn is not None:
                 if line_search_fn != "strong_wolfe":
                     raise RuntimeError("only 'strong_wolfe' is supported")
@@ -550,25 +554,17 @@ class LBFGS(Optimizer):
                 _taildiag_stop_reason = "opt_cond"
                 break
             if d.mul(t).abs().max() <= tolerance_change:
-                if n_iter == 1 and line_search_fn == "strong_wolfe" and (loss == prev_loss):
-                    _internal_exact_noop = all(
-                        (
-                            bool(all_true(_p.detach() == _x.detach()))
-                            for _p, _x in zip(self._params, x_init, strict=True)
-                        )
-                    )
                 _taildiag_stop_reason = "step_change"
-                break
-            if abs(loss - prev_loss) < tolerance_change:
-                if n_iter == 1 and line_search_fn == "strong_wolfe" and (loss == prev_loss):
-                    _internal_exact_noop = all(
-                        (
-                            bool(all_true(_p.detach() == _x.detach()))
-                            for _p, _x in zip(self._params, x_init, strict=True)
-                        )
-                    )
+            elif abs(loss - prev_loss) < tolerance_change:
                 _taildiag_stop_reason = "loss_change"
-                break
+            else:
+                continue
+            if n_iter == 1 and x_init is not None and loss == prev_loss:
+                _internal_exact_noop = all(
+                    bool(all_true(p.detach() == x.detach()))
+                    for p, x in zip(self._params, x_init, strict=True)
+                )
+            break
         state["d"] = d
         state["t"] = t
         state["old_dirs"] = old_dirs

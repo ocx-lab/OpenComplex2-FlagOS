@@ -2,8 +2,9 @@
 
 import ctypes
 import os
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from functools import lru_cache
+from importlib import import_module
 from pathlib import Path
 
 import torch
@@ -14,20 +15,25 @@ _ACL_FORMAT_ND = 2
 
 @lru_cache(maxsize=1)
 def _flagos_is_ascend() -> bool:
-    from torch_fl._platform import detect_platform
-
-    return detect_platform() == "ascend"
+    return import_module("torch_fl._platform").detect_platform() == "ascend"
 
 
 def is_ascend_device(device: torch.device | None) -> bool:
     return device is not None and device.type == "flagos" and _flagos_is_ascend()
 
 
+def device_index(index: int | None) -> AbstractContextManager:
+    """Look up the FlagOS device guard lazily since PyTorch 2.6 lacks it."""
+    guard = getattr(torch.accelerator, "device_index", None)
+    if guard is None:
+        raise RuntimeError("FlagOS requires PyTorch 2.10 or newer")
+    return guard(index)
+
+
 def current_acl_stream_handle(device: torch.device | None = None) -> int:
     """Use the same CANN stream as the surrounding Torch-FL operators."""
-    from torch_fl.accelerator.ascend.acl_stream import current_acl_raw_stream
-
-    return current_acl_raw_stream(None if device is None else device.index)
+    acl = import_module("torch_fl.accelerator.ascend.acl_stream")
+    return acl.current_acl_raw_stream(None if device is None else device.index)
 
 
 def all_true(mask: torch.Tensor) -> torch.Tensor:
@@ -135,7 +141,7 @@ def copy_device_view(destination, source):
         return
     query, launch = _copy_operator()
     with (
-        torch.accelerator.device_index(device.index),
+        device_index(device.index),
         acl_tensor(destination, strided=True) as dst,
         acl_tensor(source, strided=True) as src,
     ):

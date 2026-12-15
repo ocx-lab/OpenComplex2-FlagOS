@@ -74,10 +74,11 @@ def sample_randomness(
         random.seed(sample_seed)
         tile_seed = (sample_seed + rank) % 2**64
         if device.type == "flagos":
+            from .ascend._native import device_index
             from .ascend.rng import CANNRandomStream, use_stream
 
             with (
-                torch.accelerator.device_index(device.index),
+                device_index(device.index),
                 use_stream(CANNRandomStream(tile_seed)),
             ):
                 yield random.Random(sample_seed)

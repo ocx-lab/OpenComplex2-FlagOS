@@ -8,7 +8,7 @@ from threading import Lock
 
 import torch
 
-from ._native import acl_tensor, current_acl_stream_handle, load_cann_dependencies
+from ._native import acl_tensor, current_acl_stream_handle, device_index, load_cann_dependencies
 
 
 @lru_cache(maxsize=1)
@@ -40,7 +40,7 @@ class CANNRandomStream:
         self._lock = Lock()
 
     def draw(self, size, *, device):
-        with torch.accelerator.device_index(device.index):
+        with device_index(device.index):
             result = torch.empty(size, device=device, dtype=torch.float32)
             # The original generator reserves 10 counters, rounded to
             # a multiple of four. Empty draws advance this counter too.

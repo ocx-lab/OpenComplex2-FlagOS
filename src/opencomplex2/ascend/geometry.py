@@ -263,8 +263,9 @@ class _FusedLoss(torch.autograd.Function):
         return value, pred, bad
 
     @staticmethod
-    def backward(ctx, g, *unused):
+    def backward(ctx, *grad_outputs):
         if torch.is_grad_enabled():
             raise RuntimeError("First derivatives only")
+        g = grad_outputs[0]
         dc, dt = ctx.saved_tensors
         return dc * g, dt * g, None

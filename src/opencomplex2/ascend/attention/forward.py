@@ -33,7 +33,6 @@ class AttentionForward:
         self.stream = current_acl_stream_handle()
         self.long = {}
         self.nz = None
-        self.nz_padded = None
         self.pending = None
 
     def check(self, families, layout, mask, save_stats):
@@ -149,12 +148,10 @@ class AttentionForward:
     @staticmethod
     def _outputs(q, layout, save_stats):
         y = torch.empty(layout.tensor_numels[0], device=q.device, dtype=q.dtype)
-        maximum = (
-            torch.empty(layout.q_offsets[-1] * 16, device=q.device, dtype=torch.float32)
-            if save_stats
-            else None
-        )
-        return y, maximum, torch.empty_like(maximum) if save_stats else None
+        if not save_stats:
+            return y, None, None
+        maximum = torch.empty(layout.q_offsets[-1] * HEADS, device=q.device, dtype=torch.float32)
+        return y, maximum, torch.empty_like(maximum)
 
     @staticmethod
     def _empty_sample(y, maximum, denominator, layout, sample):
@@ -209,7 +206,8 @@ class AttentionForward:
             if split not in self.long:
                 self.long[split] = LongKernel(split=split)
             if self.nz is None:
-                self.nz, self.nz_padded = NaturalNZPrepare(), NaturalPaddedNZ()
+                self.nz = NaturalNZPrepare(), NaturalPaddedNZ()
+            nz, nz_padded = self.nz
             ip, kp, jp = (
                 (i + 31) // 32 * 32,
                 (k + 31) // 32 * 32,
@@ -225,9 +223,9 @@ class AttentionForward:
             for head in range(0, 16, self.group):
                 group = min(self.group, 16 - head)
                 packed = (
-                    self.nz(tensors, head)
+                    nz(tensors, head)
                     if group == 4 and (ip, kp, jp) == (i, k, j)
-                    else self.nz_padded(tensors, head, group)
+                    else nz_padded(tensors, head, group)
                 )
                 m, denom, result = self.long[split].run_prepared(
                     packed,
@@ -240,7 +238,7 @@ class AttentionForward:
                     save_stats,
                 )
                 copy_device_view(destination[head : head + group], result[0, :, :i, :k])
-                if save_stats:
+                if maximum is not None and denominator is not None:
                     maximum[start * 16 : end * 16].view(16, i, k)[head : head + group].copy_(
                         m[0, :, :i, :k]
                     )

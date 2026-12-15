@@ -66,6 +66,7 @@ def sample_geometry(
         unpaired = model.msa_unpaired_emb(unpaired, model.work_dtype)
         x_t = randn((n, n, GEOM_DIM), device)
     else:
+        randn = None
         x_t = torch.randn((n, n, GEOM_DIM), device=device, dtype=torch.float32)
     anchor_distances = None
     t = _NUM_STEPS
@@ -120,7 +121,7 @@ def sample_geometry(
         variance = (1.0 - ab_next) / (1.0 - ab_t) * (1.0 - ab_t / ab_next)
         sigma = _ETA * variance.clamp_min(0.0).sqrt()
         c_eps = (1.0 - ab_next - sigma.square()).clamp_min(0.0).sqrt()
-        noise = randn(pred_x0.shape, device) if accelerated else torch.randn_like(pred_x0)
+        noise = randn(pred_x0.shape, device) if randn is not None else torch.randn_like(pred_x0)
         for rows in chunk_slices(n, chunk_size):
             pred_eps = (x_t[rows] - ab_t.sqrt() * pred_x0[rows]) / (
                 (1.0 - ab_t).clamp_min(0.0).sqrt()

@@ -46,7 +46,7 @@ class DomainGuard:
             for i, t in enumerate(tensors)
         )
         key = (device.index, descriptor)
-        if key != self.key:
+        if self.meta is None or key != self.key:
             self.meta = torch.tensor(descriptor, device=device, dtype=torch.int64)
             self.key = key
         out = torch.empty((self.cores, 8), device=device, dtype=torch.float32)
@@ -122,7 +122,7 @@ class GuardPack:
                 off += t.numel()
         stream = current_acl_stream_handle(device)
         key = (device, stream, tuple(records))
-        if key != self.descriptor_key:
+        if self.descriptor is None or key != self.descriptor_key:
             self.descriptor = torch.tensor(records, dtype=torch.int64, device=device)
             self.descriptor_key = key
             self.descriptor_builds += 1

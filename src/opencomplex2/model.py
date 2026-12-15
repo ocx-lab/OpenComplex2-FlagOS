@@ -18,7 +18,7 @@ from .diffusion import sample_geometry
 from .features import prepare_features
 from .inputs import Complex, Target, freeze_target
 from .msa import Alignments, load_alignments
-from .network import OC2Denoiser, pivotal_attention_chunk
+from .network import FloydBlock, OC2Denoiser, pivotal_attention_chunk
 from .options import (
     DEFAULT_COMPILE,
     DEFAULT_DEVICE,
@@ -134,6 +134,7 @@ def load_model(
             with torch.no_grad():
                 network.ascend_pivotal = Pivotal(network)
                 for block in network.blocks:
+                    assert isinstance(block, FloydBlock)
                     block.attn.ascend_pivotal = network.ascend_pivotal
         elif compile:
             network.attn_fn = torch.compile(pivotal_attention_chunk, fullgraph=True)
