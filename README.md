@@ -17,41 +17,6 @@ Run OpenComplex2 inference on **Ascend 910C** with Torch-FL, FlagGems,
 FlagCX and AscendC kernels. The FlagOS implementation runs without installing
 torch-npu and keeps the upstream Python API and CLI.
 
-Get **OpenComplex2.5 for Ascend on FlagOS** from [ModelScope](https://modelscope.cn/models/FlagRelease/OpenComplex2.5-ascend-FlagOS) or [Hugging Face](https://huggingface.co/FlagRelease/OpenComplex2.5-ascend-FlagOS).
-
-[Install on 910C](docs/flagos.md) · [Run SP2 inference](docs/flagos.md#predict) · [Reproduce the benchmark](docs/benchmark.md#reproduce)
-
-## SP2 inference performance
-
-Torch-FL with FlagGems completed all 115 predictions in **60.14 minutes**.
-Across both workloads, its throughput was **14.04% higher than H100 with
-`torch.compile`**, **54.26% higher than H100 CUDA eager** and **8.23% higher
-than optimized torch-npu on 910C**.
-
-The table shows **predictions per hour per eight-card node** after warmup.
-Combined throughput uses the sum of both workloads' wall times. The last
-three columns compare Torch-FL with each baseline.
-
-| Workload | H100 CUDA eager | H100 torch.compile | 910C torch-npu | 910C Torch-FL | vs eager | vs compiled | vs torch-npu |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Short100 | 254.97 | 273.68 | 217.50 | **252.82** | -0.84% | -7.62% | +16.24% |
-| Medium15 | 13.00 | 19.29 | 24.00 | **24.72** | +90.17% | +28.16% | +3.00% |
-| Combined | 74.38 | 100.61 | 106.02 | **114.74** | +54.26% | +14.04% | +8.23% |
-
-Compared with compiled H100, Torch-FL throughput was 7.62% lower on
-Short100 and 28.16% higher on Medium15. Both H100 configurations had
-lower mean latency per prediction on both workloads.
-
-Node throughput includes scheduling effects. H100 used two SP2 groups,
-while 910C used four across 16 dies. On Medium15 the eager H100 run
-assigned whole targets. The compiled H100 and 910C runs split samples
-across groups. All compilation finished during warmup.
-
-All **115 raw PDB files** matched the optimized torch-npu run byte for byte.
-See the [timings, accuracy scores and benchmark conditions](docs/benchmark.md)
-for all four configurations. Run `python tools/benchmark/throughput.py`
-to rebuild the table from the archived measurements.
-
 <p align="center">
   <a href="https://www.biorxiv.org/content/10.1101/2025.05.01.651643v2">Paper</a> ·
   <a href="https://huggingface.co/ocxlabs/OpenComplex2">Model weights</a> ·
@@ -87,6 +52,41 @@ ensembles in mmCIF format from polymer sequences and ligand SMILES.
 *This package implements structure and ensemble generation (panels b and d);
 paired-ensemble comparisons and gFEP scoring (panels a and c) are downstream analyses
 outside this repository.*
+
+Get **OpenComplex2.5 for Ascend on FlagOS** from [ModelScope](https://modelscope.cn/models/FlagRelease/OpenComplex2.5-ascend-FlagOS) or [Hugging Face](https://huggingface.co/FlagRelease/OpenComplex2.5-ascend-FlagOS).
+
+[Install on 910C](docs/flagos.md) · [Run SP2 inference](docs/flagos.md#predict) · [Reproduce the benchmark](docs/benchmark.md#reproduce)
+
+## SP2 inference performance
+
+Torch-FL with FlagGems completed all 115 predictions in **60.14 minutes**.
+Across both workloads, its throughput was **14.04% higher than H100 with
+`torch.compile`**, **54.26% higher than H100 CUDA eager** and **8.23% higher
+than optimized torch-npu on 910C**.
+
+The table shows **predictions per hour per eight-card node** after warmup.
+Combined throughput uses the sum of both workloads' wall times. The last
+three columns compare Torch-FL with each baseline.
+
+| Workload | H100 CUDA eager | H100 torch.compile | 910C torch-npu | 910C Torch-FL | vs eager | vs compiled | vs torch-npu |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short100 | 254.97 | 273.68 | 217.50 | **252.82** | -0.84% | -7.62% | +16.24% |
+| Medium15 | 13.00 | 19.29 | 24.00 | **24.72** | +90.17% | +28.16% | +3.00% |
+| Combined | 74.38 | 100.61 | 106.02 | **114.74** | +54.26% | +14.04% | +8.23% |
+
+Compared with compiled H100, Torch-FL throughput was 7.62% lower on
+Short100 and 28.16% higher on Medium15. Both H100 configurations had
+lower mean latency per prediction on both workloads.
+
+Node throughput includes scheduling effects. H100 used two SP2 groups,
+while 910C used four across 16 dies. On Medium15 the eager H100 run
+assigned whole targets. The compiled H100 and 910C runs split samples
+across groups. All compilation finished during warmup.
+
+All **115 raw PDB files** matched the optimized torch-npu run byte for byte.
+See the [timings, accuracy scores and benchmark conditions](docs/benchmark.md)
+for all four configurations. Run `python tools/benchmark/throughput.py`
+to rebuild the table from the archived measurements.
 
 ## Quick start
 
