@@ -1,6 +1,7 @@
 """Check the 910C schedule, timed boundaries and paired comparison offline."""
 
 import csv
+import json
 from copy import deepcopy
 from pathlib import Path
 
@@ -9,12 +10,32 @@ import pytest
 from tools.benchmark.audit import kernel_evidence, validate_rank
 from tools.benchmark.compare import compare
 from tools.benchmark.run import schedule
-from tools.benchmark.throughput import throughput_table, verify_samples
+from tools.benchmark.throughput import RESULTS, throughput_table, verify_samples
 
 
 def test_readme_throughput_matches_archived_windows():
     readme = Path(__file__).resolve().parents[1] / "README.md"
     assert throughput_table() in readme.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("timed_graphs", 1, "compilation window"),
+        ("warmup_graphs", 0, "compilation window"),
+        ("input_manifest_sha256", "mismatch", "input manifests"),
+    ],
+)
+def test_compiled_baseline_requires_matching_inputs_and_warmup(tmp_path, field, value, message):
+    for path in RESULTS.glob("*-sp2.*"):
+        (tmp_path / path.name).symlink_to(path)
+    archive = tmp_path / "h100-compile-sp2.json"
+    data = json.loads(archive.read_text())
+    data["medium"][field] = value
+    archive.unlink()
+    archive.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match=message):
+        throughput_table(tmp_path)
 
 
 def test_h100_archive_requires_matching_samples_and_warmup():

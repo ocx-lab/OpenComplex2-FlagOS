@@ -1,4 +1,4 @@
-"""Rebuild the README throughput table from the three archived SP2 runs."""
+"""Rebuild the README throughput table from the four archived SP2 runs."""
 
 import csv
 import hashlib
@@ -61,33 +61,40 @@ def verify_samples(rows, pairs, batch):
 
 
 def table_row(label, count, seconds):
-    h100, npu, fl = [count * 3600 / value for value in seconds]
+    eager, compiled, npu, fl = [count * 3600 / value for value in seconds]
     return (
-        f"| {label} | {h100:.2f} | {npu:.2f} | **{fl:.2f}** "
-        f"| {fl / h100 - 1:+.2%} | {fl / npu - 1:+.2%} |"
+        f"| {label} | {eager:.2f} | {compiled:.2f} | {npu:.2f} | **{fl:.2f}** "
+        f"| {fl / eager - 1:+.2%} | {fl / compiled - 1:+.2%} | {fl / npu - 1:+.2%} |"
     )
 
 
 def throughput_table(directory=RESULTS):
-    h100 = json.loads((directory / "h100-sp2.json").read_text())
-    if h100["device"] != "H100" or h100["runtime"] != "CUDA" or h100["compile"] is not False:
-        raise ValueError("Expected the H100 CUDA eager baseline")
-    cuda = samples(directory / "h100-sp2.csv", h100["samples_sha256"])
+    runs = []
+    for name, compiled in (("h100-sp2", False), ("h100-compile-sp2", True)):
+        run = json.loads((directory / f"{name}.json").read_text())
+        if run["device"] != "H100" or run["runtime"] != "CUDA" or run["compile"] is not compiled:
+            raise ValueError(f"Unexpected H100 CUDA configuration in {name}")
+        runs.append((run, samples(directory / f"{name}.csv", run["samples_sha256"])))
     lines = [
-        "| Workload | H100 CUDA eager | 910C torch-npu | 910C Torch-FL | vs H100 | vs torch-npu |",
-        "| --- | ---: | ---: | ---: | ---: | ---: |",
+        "| Workload | H100 CUDA eager | H100 torch.compile | 910C torch-npu | 910C Torch-FL "
+        "| vs eager | vs compiled | vs torch-npu |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
-    totals = [0.0, 0.0, 0.0]
+    totals = [0.0] * 4
     count = 0
     for split, label, size in (("short", "Short100", 100), ("medium", "Medium15", 15)):
         data = json.loads((directory / f"{split}-sp2.json").read_text())
         pairs = samples(directory / f"{split}-sp2.csv", data["pairs_sha256"])
-        seconds = [
-            wall_seconds(h100[split], size, 2),
-            wall_seconds(data["reference"], size, 4),
-            wall_seconds(data["torch_fl"], size, 4),
-        ]
-        verify_samples([r for r in cuda if r["split"] == split], pairs, h100[split])
+        eager, compiled = (run[split] for run, _ in runs)
+        if eager["input_manifest_sha256"] != compiled["input_manifest_sha256"]:
+            raise ValueError(f"H100 input manifests differ for {split}")
+        if compiled["warmup_graphs"] <= 0 or compiled["timed_graphs"] != 0:
+            raise ValueError(f"Invalid H100 compilation window for {split}")
+        seconds = []
+        for run, rows in runs:
+            seconds.append(wall_seconds(run[split], size, 2))
+            verify_samples([r for r in rows if r["split"] == split], pairs, run[split])
+        seconds.extend(wall_seconds(data[key], size, 4) for key in ("reference", "torch_fl"))
         lines.append(table_row(label, size, seconds))
         totals = [a + b for a, b in zip(totals, seconds, strict=True)]
         count += size

@@ -10,14 +10,16 @@ the final synchronized PDB write. The total adds the two wall times.
 | Implementation | SP2 groups | Short100 (s) | Medium15 (s) | Total (min) | Predictions/h |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | H100 · original CUDA eager | 2 | 1411.96 | 4154.01 | 92.77 | 74.38 |
+| H100 · CUDA `torch.compile` | 2 | 1315.39 | 2799.40 | 68.58 | 100.61 |
 | 910C · FlagOS team optimized torch-npu | 4 | 1655.19 | 2249.84 | 65.08 | 106.02 |
 | 910C · Torch-FL with FlagGems | 4 | 1423.92 | 2184.32 | 60.14 | 114.74 |
 
-In this workload, the Torch-FL node finished **32.63 minutes** ahead of H100
-and **4.95 minutes** ahead of optimized torch-npu. H100 finished Short100
-11.96 seconds earlier than Torch-FL. On Medium15, the H100 groups processed
-10 and 5 predictions, while the 910C groups processed 5, 3, 4 and 3.
-Concurrency and load balancing contribute to the node throughput difference.
+Torch-FL finished **8.44 minutes** ahead of compiled H100, **32.63 minutes**
+ahead of eager H100 and **4.95 minutes** ahead of optimized torch-npu.
+Compiled H100 finished Short100 first. For Medium15 the two H100 groups
+handled 10 and 5 predictions in eager mode and 9 and 6 in compiled mode.
+The four 910C groups handled 5, 3, 4 and 3. This comparison includes the
+effect of scheduling as well as compilation.
 
 ### Latency and prediction quality
 
@@ -28,13 +30,15 @@ mean latency on both splits.
 | Workload | Implementation | Latency (s) | lDDT-CA ↑ | Cα RMSD (Å) ↓ | TM-score ↑ |
 | --- | --- | ---: | ---: | ---: | ---: |
 | Short100 | H100 CUDA eager | 28.16 | 0.81734 | 6.75495 | 0.75949 |
+| Short100 | H100 CUDA `torch.compile` | 25.70 | 0.81645 | 6.83733 | 0.75659 |
 | Short100 | 910C torch-npu | 61.22 | 0.81449 | 6.93246 | 0.74752 |
 | Short100 | 910C Torch-FL | 54.07 | 0.81449 | 6.93246 | 0.74752 |
 | Medium15 | H100 CUDA eager | 510.06 | 0.76157 | 17.68921 | 0.65016 |
+| Medium15 | H100 CUDA `torch.compile` | 372.26 | 0.76157 | 17.63702 | 0.65111 |
 | Medium15 | 910C torch-npu | 577.50 | 0.74419 | 21.33186 | 0.64680 |
 | Medium15 | 910C Torch-FL | 558.85 | 0.74419 | 21.33186 | 0.64680 |
 
-All three runs used matching checkpoint, JSON, A3M and ground-truth hashes,
+All four runs used matching checkpoint, JSON, A3M and ground-truth hashes,
 target IDs, sample indices, token counts, symmetries and seeds. The 910C
 runs also used identical device assignments. All 115 raw PDB files and
 all three per-sample scores matched between the two 910C implementations.
@@ -43,15 +47,22 @@ rules. The byte-level check applies only to the two 910C runs.
 
 ### Baselines and archived measurements
 
-- **H100, December 14, 2026.** The original single-file model's CUDA path
+- **H100 eager, December 14, 2026.** The original single-file model's CUDA path
   ran in eager mode with NCCL and `--no-compile`. The batch harness added
   timing and warmup around the original algorithm. The archived inference
   and launcher files match revision `f8a7135` of the single-file evaluation.
   The CUDA path used the PyTorch
   L-BFGS solver with ten outer steps and assigned whole targets to groups.
-  The separate `torch.compile` run ended before completing the workload
-  and contributes no timings. See the [H100 sample records](results/h100-sp2.csv)
+  See the [H100 sample records](results/h100-sp2.csv)
   and [batch windows and source hashes](results/h100-sp2.json).
+- **H100 compiled, December 15, 2026.** The table uses the faster of two
+  complete runs, with PyTorch 2.10.0+cu128 and CUDA 12.8 (100.61 predictions/h
+  combined, compared with 100.09 on CUDA 13.1). Runner `42a1de9` compiled
+  `pivotal_attention_chunk` with `fullgraph=True`. Across eight ranks,
+  warmup compiled 16 graphs for Short100 and 32 for Medium15. No new graphs
+  appeared during timing with `fail_on_recompile` enabled. See the
+  [sample records](results/h100-compile-sp2.csv) and
+  [batch windows and source hashes](results/h100-compile-sp2.json).
 - **910C torch-npu, December 14, 2026.** The FlagOS team optimized the
   December 13 single-file implementation using AscendC kernels from
   `open-complex-hw` at `b711ca7`. The evaluation used torch-npu
@@ -65,7 +76,7 @@ rules. The byte-level check applies only to the two 910C runs.
 Run `python tools/benchmark/throughput.py` from the repository root to
 validate the archived CSV checksums, sample assignments and timing windows
 and print the README table. The script needs only the Python standard
-library. It reads both baselines offline. The H100 input digest covers the
+library. It reads all baselines offline. The H100 input digest covers the
 sorted, comma-separated rows of `checksums.csv`, excluding the header and
 joined with a single newline between rows.
 
@@ -94,10 +105,10 @@ for both samples, including requests in reverse index order.
 
 ## Workload
 
-| Split | Targets | Tokens | Timed predictions | H100 warmups | 910C warmups |
+| Split | Targets | Tokens | Timed predictions | H100 warmups (eager / compiled) | 910C warmups |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Short100 | 20 | 134–368 | 100 | 20 | 20 |
-| Medium15 | 3 | 793–1023 | 15 | 3 | 6 |
+| Short100 | 20 | 134–368 | 100 | 20 / 20 | 20 |
+| Medium15 | 3 | 793–1023 | 15 | 3 / 4 | 6 |
 
 SP2 uses a 2 × 2 grid of four logical devices per group. One H100 node
 has eight GPUs. One 910C node has 16 dies. Each group keeps one model
@@ -117,8 +128,10 @@ contract so callers can reproduce sample 4 without computing samples 0–3.
 Use the runner for comparisons with the archived predictions.
 
 Each Short100 target stays on the SP2 group with the lowest accumulated sum
-of squared token counts at assignment. For Medium15 the H100 groups handle
-`1bjt` plus `6hp8`, and `3czj`, respectively. On 910C the fourth group takes
+of squared token counts at assignment. For Medium15 the eager H100 groups handle
+`1bjt` plus `6hp8`, and `3czj`, respectively. In the compiled run, the
+second group also handles sample 0 of `1bjt`, so both groups warm up that
+target. On 910C the fourth group takes
 prefixes of two targets. The assignments are fixed before timing.
 
 | SP2 dies | Medium15 sample indices, inclusive |
