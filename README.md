@@ -17,6 +17,8 @@ Run OpenComplex2 inference on **Ascend 910C** with Torch-FL, FlagGems,
 FlagCX and AscendC kernels. The FlagOS implementation runs without installing
 torch-npu and keeps the upstream Python API and CLI.
 
+Get **OpenComplex2.5 for Ascend on FlagOS** from [ModelScope](https://modelscope.cn/models/FlagRelease/OpenComplex2.5-ascend-FlagOS) or [Hugging Face](https://huggingface.co/FlagRelease/OpenComplex2.5-ascend-FlagOS).
+
 [Install on 910C](docs/flagos.md) · [Run SP2 inference](docs/flagos.md#predict) · [Reproduce the benchmark](docs/benchmark.md#reproduce)
 
 ## SP2 inference performance
