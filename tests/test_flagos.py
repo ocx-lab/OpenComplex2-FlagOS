@@ -15,6 +15,43 @@ from opencomplex2.ascend.solver.lbfgs_device_scalar import LBFGS
 from opencomplex2.network import PivotalAttention, pivotal_attention_chunk
 
 
+def test_checkpoint_keeps_resolved_flagos_device(tmp_path):
+    from opencomplex2.model import check_model_inputs
+
+    checkpoint = tmp_path / "dummy.pt"
+    checkpoint.touch()
+    # The plugin registers a device type that CPU-only PyTorch cannot parse.
+    local = SimpleNamespace(type="flagos", index=3)
+    with (
+        patch("opencomplex2.ascend.register") as register,
+        patch("opencomplex2.model.torch.device", side_effect=[local, torch.device("cpu")]),
+        patch("opencomplex2.model.grid_device", return_value=local) as resolve,
+    ):
+        _, backend = check_model_inputs(checkpoint, device="flagos", sp_size=2)
+    register.assert_called_once_with()
+    resolve.assert_called_once_with(local, 2)
+    assert backend is local
+
+
+def test_indexed_cann_stream_replays_per_rank():
+    from opencomplex2.randomness import sample_randomness
+
+    def draw(index, rank):
+        device = SimpleNamespace(type="flagos", index=rank)
+        with (
+            patch("torch.accelerator.device_index", create=True) as select,
+            patch("opencomplex2.ascend.rng.CANNRandomStream", wraps=CANNRandomStream) as stream,
+            sample_randomness(42, index, rank, device, world_size=4) as rng,
+        ):
+            select.assert_called_once_with(rank)
+            return stream.call_args.args[0], rng.random()
+
+    assert draw(0, 3)[0] == 45
+    seed, feature = draw(5, 0)
+    assert draw(5, 3) == ((seed + 3) % 2**64, feature)
+    assert draw(5, 0) == (seed, feature)
+
+
 def test_device_selects_precompiled_kernels(tmp_path):
     with patch("opencomplex2.model.load_model") as loader:
         cli.main(["--device", "flagos:3", "--protein", "AG", "--out-dir", str(tmp_path)])
@@ -25,7 +62,8 @@ def test_device_selects_precompiled_kernels(tmp_path):
         load_model(checkpoint, device="flagos", compile=True)
 
 
-def test_scoped_random_stream_and_precision():
+@patch("torch.accelerator.device_index", create=True)
+def test_scoped_random_stream_and_precision(_select):
     device = torch.device("cpu")
     precision = torch.get_float32_matmul_precision()
     outer, inner = CANNRandomStream(10), CANNRandomStream(20)
@@ -96,6 +134,36 @@ def test_packed_solver_reduces_every_packet_once():
     torch.testing.assert_close(a.grad, torch.tensor([1.0, -2.0]))
     assert all_true(torch.isfinite(a.grad))
     assert not all_true(torch.tensor([True, False]))
+
+
+def test_wave_filters_invalid_starts_on_all_ranks_and_returns_winning_rotations():
+    pytest.importorskip("greenlet")
+    from opencomplex2.ascend.solver import wave
+
+    calls = []
+
+    class Axis:
+        def reduce(self, failures):
+            calls.append(failures.tolist())
+            failures[2] += 1  # A remote rank had an invalid third candidate.
+
+    grid = SimpleNamespace(
+        n=1, rank=3, mesh=SimpleNamespace(size=lambda dim: 2, collectives=(Axis(), Axis()))
+    )
+    good = torch.ones(1, 1, 2, 3)
+    good[:, :, 1] = torch.nan  # An unoccupied atom must be zeroed before validation.
+    bad = good.clone()
+    bad[:, :, 0] = torch.inf
+    results = [None, (bad, 0.1), (good, 0.2), (good, 0.3), (good, float("nan"))]
+    starts = [(str(i), torch.eye(3)[None], 0) for i in range(len(results))]
+    with patch.object(wave, "_schedule", return_value=results):
+        coords, loss, symmetry, rotations = wave.solve(
+            starts, torch.empty(0), None, None, torch.tensor([[1, 0]]), grid, lambda *_: (), None
+        )
+    assert calls == [[1, 1, 0, 0, 1], [1, 1, 1, 0, 1]]
+    assert (loss, symmetry) == (0.3, "3")
+    assert rotations is starts[3][1]
+    assert torch.all(coords[:, :, 0] == 1) and torch.all(coords[:, :, 1] == 0)
 
 
 def test_ordered_solver_batches_concurrent_candidates_and_restores_grad_mode():

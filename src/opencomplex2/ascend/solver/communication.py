@@ -13,6 +13,16 @@ from typing import Any, TypedDict
 import torch
 
 
+def valid_on_all_ranks(valid: torch.Tensor, grid) -> torch.Tensor:
+    """Check one flag per candidate over both grid axes on the active FlagCX stream."""
+    if grid.mesh is None:
+        return valid
+    failures = torch.logical_not(valid).float().contiguous()
+    for axis in (1, 0):
+        grid.mesh.collectives[axis].reduce(failures)
+    return failures == 0
+
+
 class SolverRequest(TypedDict):
     """One scalar loss and full parameter gradients on a shared device/stream."""
 

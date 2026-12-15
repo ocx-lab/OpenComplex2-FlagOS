@@ -1,12 +1,14 @@
 """Two-candidate rolling WAVE scheduler adapted from open-complex-hw b711ca7."""
 
+import math
 from types import SimpleNamespace
 
 import torch
 from greenlet import getcurrent, greenlet
 
+from .._native import all_true
 from ..geometry import GeometryKernel
-from .communication import callback_packet, reduce_requests, reset_stats, stats
+from .communication import callback_packet, reduce_requests, reset_stats, stats, valid_on_all_ranks
 from .lbfgs_device_scalar import LBFGS
 from .numerics import InvalidCandidate
 from .optimization import run_phase
@@ -86,8 +88,8 @@ def _schedule(tasks, run):
     # packed FlagCX reduction and both reads on one ordered Torch-FL stream.
     # An out-of-order scalar read lets ranks choose different Wolfe steps.
     parent = getcurrent()
-    lanes = [None] * min(2, len(tasks))
-    results = [None] * len(tasks)
+    lanes: list[tuple[int, greenlet] | None] = [None] * min(2, len(tasks))
+    results: list[tuple[torch.Tensor, float] | None] = [None] * len(tasks)
     next_idx = 0
     original_grad = torch.is_grad_enabled()
     try:
@@ -152,10 +154,23 @@ def solve(
         return _candidate(kernel, params, rotations, grid, quat_to_rotmat, manager, exchange)
 
     results = _schedule(tasks, run)
-    valid = [(item[1], i) for i, item in enumerate(results) if item is not None]
+    # Keep one flag per start, including failures, so every rank reduces the
+    # same packet and selects the same rotation group even on padding tiles.
+    occupied = exists_mask[:, None, :, None].bool()
+    checks = []
+    for item in results:
+        if item is None or not math.isfinite(item[1]):
+            checks.append(target.new_zeros((), dtype=torch.bool))
+        else:
+            coords = item[0].masked_fill(~occupied, 0)
+            checks.append(all_true(torch.isfinite(coords)))
+    accepted = valid_on_all_ranks(torch.stack(checks), grid).cpu().tolist()
+    valid = [
+        (item[1], i, item[0]) for i, item in enumerate(results) if item is not None and accepted[i]
+    ]
     if not valid:
         raise RuntimeError("All WAVE solver candidates failed")
-    loss, idx = min(valid)
+    loss, idx, coords = min(valid)
     if evidence is not None:
         evidence.update(
             geometry_gradients=kernel.stats()["gradient"] if kernel is not None else 0,
@@ -165,7 +180,9 @@ def solve(
         )
     if evidence is not None and grid.rank == 0:
         print(
-            f"[OC2] AscendC geometry={kernel.stats()} WAVE={stats()} candidates={len(valid)}/{len(tasks)}",
+            f"[OC2] AscendC geometry={kernel.stats() if kernel is not None else {}} "
+            f"WAVE={stats()} candidates={len(valid)}/{len(tasks)}",
             flush=True,
         )
-    return results[idx][0] * exists_mask[:, None, :, None], loss, tasks[idx][0]
+    symmetry, rotations, _ = tasks[idx]
+    return coords.masked_fill(~occupied, 0), loss, symmetry, rotations

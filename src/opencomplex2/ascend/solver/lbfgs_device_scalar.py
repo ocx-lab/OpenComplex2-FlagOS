@@ -4,7 +4,7 @@ import os
 
 import torch
 from torch import Tensor
-from torch.optim.optimizer import Optimizer, ParamsT, _to_scalar
+from torch.optim.optimizer import Optimizer, ParamsT
 
 from .._native import all_true, is_ascend_device
 from .numerics import NonFiniteTrial
@@ -12,6 +12,11 @@ from .numerics import NonFiniteTrial
 __all__ = ["LBFGS"]
 
 _WOLFE_CURVATURE = 0.9
+
+
+def _to_scalar(value: float | Tensor) -> float | Tensor:
+    """Keep single-element step sizes on device without private PyTorch helpers."""
+    return value.squeeze() if isinstance(value, Tensor) and value.ndim else value
 
 
 def _cubic_interpolate(x1, f1, g1, x2, f2, g2, bounds=None):

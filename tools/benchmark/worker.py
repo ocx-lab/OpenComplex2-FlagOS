@@ -86,9 +86,8 @@ def sample(model, target, alignments, ligand_rng, case, index, warmup):
         raise ValueError(f"{name} token length differs from manifest")
     features["evidence"] = evidence
     ready = timestamp()
-    geometry = sample_geometry(
-        network, features, spread=0, options=InferenceOptions(step_stride=500, self_cond_iters=5)
-    )
+    options = InferenceOptions(step_stride=500, self_cond_iters=5)
+    geometry = sample_geometry(network, features, spread=0, options=options)
     sampled = timestamp()
     if not rank:
         print(f"[OC2] AscendC attention calls={op.calls} rescaled={op.rescaled}", flush=True)
@@ -99,6 +98,7 @@ def sample(model, target, alignments, ligand_rng, case, index, warmup):
         sample_index=index,
         sp_size=model._sp_size,
         spread=0,
+        sampling_options=options,
     )
     del geometry
     if not rank:

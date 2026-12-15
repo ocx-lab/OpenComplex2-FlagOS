@@ -54,9 +54,10 @@ For CPU or CUDA inference, use [OpenComplex2](https://github.com/ocx-lab/OpenCom
   refine SE(3)-invariant pairwise relative geometry, followed by a parameter-free
   solver that reconstructs 3D atomic coordinates.
 
-*This package implements structure and ensemble generation (panels b and d);
-paired-ensemble comparisons and gFEP scoring (panels a and c) are downstream analyses
-outside this repository.*
+The foundation model provides structure and ensemble generation (panels b and d).
+Downstream task harnesses can consume the model's in-memory predictions and
+reconstruction diagnostics to compare ensembles and compute gFEP scores
+(panels a and c). See the [prediction interface](docs/inference.md#prediction-outputs-and-mmcif).
 
 Get **OpenComplex2.5 for Ascend on FlagOS** from [ModelScope](https://modelscope.cn/models/FlagRelease/OpenComplex2.5-ascend-FlagOS) or [Hugging Face](https://huggingface.co/FlagRelease/OpenComplex2.5-ascend-FlagOS).
 
@@ -64,6 +65,7 @@ Get **OpenComplex2.5 for Ascend on FlagOS** from [ModelScope](https://modelscope
 
 ## Inference Performance
 
+In the [archived benchmark](docs/benchmark.md#baselines-and-archived-measurements),
 Torch-FL with FlagGems completed all 115 predictions in **60.14 minutes**.
 Across both workloads, its throughput was **14.04% higher than H100 with
 `torch.compile`**, **54.26% higher than H100 CUDA eager** and **8.23% higher
@@ -142,6 +144,10 @@ into the repository root to run the examples below (via the Hugging Face web int
 or `hf download ocxlabs/OpenComplex2 oc2_params.pt --local-dir .`). At runtime, OC2
 operates entirely offline and never downloads weights automatically or transmits
 sequences to external services.
+
+You can set `OC2_CHECKPOINT` to the local weights path once per session. Both
+`oc2.load_model()` and the CLI use this value when you omit the checkpoint path.
+An explicit path takes precedence.
 
 <details>
 <summary>Verify checkpoint SHA-256</summary>
@@ -223,7 +229,7 @@ Because each sample is keyed independently by **`(seed, sample_index)`**, the la
 recomputes `outputs/ensemble/sample_0001.cif` directly without generating index `0`.
 
 To reproduce a sample across runs, keep the inputs, alignments, checkpoint, original
-`spread` argument, and software/hardware environment fixed (bitwise identity across
+`spread` argument, source revision and software/hardware environment fixed (bitwise identity across
 environments or PyTorch versions is not guaranteed). See
 [examples/sample_ensemble.py](examples/sample_ensemble.py) and the
 [reproducibility guide](docs/inference.md#reproducibility) for details.

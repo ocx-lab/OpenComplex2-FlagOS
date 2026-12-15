@@ -98,17 +98,17 @@ the wheel provider. The kernel launchers use Torch-FL's active ACL stream.
 
 ## Predict
 
-Set `OC2_CKPT` to the separately distributed BF16 `oc2_params.pt`.
+Set `OC2_CHECKPOINT` to the separately distributed BF16 `oc2_params.pt`.
 The checkpoint used for evaluation has SHA-256
 `6ab328216647e38d1370e3d73d7997d3f481657de6a3220a5f9388a1a1f087a3`.
 Run the following commands from the checkout. Relative A3M paths in chain
 JSON files are resolved against the process working directory.
 
 ```bash
-export OC2_CKPT=/path/to/oc2_params.pt
+export OC2_CHECKPOINT=/path/to/oc2_params.pt
 export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3
 torchrun --master-addr=127.0.0.1 --master-port=29501 --nproc-per-node=4 \
-    -m opencomplex2 --device flagos --sp-size 2 --ckpt "$OC2_CKPT" \
+    -m opencomplex2 --device flagos --sp-size 2 \
     --protein ACDEFGHIK:examples/protein.a3m --seed 42 --num-samples 5 \
     --spread static --out-dir outputs/sp2
 ```
@@ -122,12 +122,11 @@ devices, save the following as `predict_sp2.py` and launch it with
 `torchrun --master-addr=127.0.0.1 --master-port=29501 --nproc-per-node=4 predict_sp2.py`.
 
 ```python
-import os
 import torch.distributed as dist
 import opencomplex2 as oc2
 
 try:
-    model = oc2.load_model(os.environ["OC2_CKPT"], device="flagos", sp_size=2)
+    model = oc2.load_model(device="flagos", sp_size=2)
     target = oc2.Protein("ACDEFGHIK", a3m="examples/protein.a3m")
     prediction = model.predict(target, seed=42, sample_index=0, spread="static")
     if model.is_master:
@@ -170,7 +169,7 @@ structures. Close a process group your application created after the final reque
 ## Check the installation
 
 ```bash
-ASCEND_RT_VISIBLE_DEVICES=0,1,2,3 python tests/verify_checkpoint.py "$OC2_CKPT" --device flagos --sp-size 2
+ASCEND_RT_VISIBLE_DEVICES=0,1,2,3 python tests/verify_checkpoint.py "$OC2_CHECKPOINT" --device flagos --sp-size 2
 TORCH_DEVICE_BACKEND_AUTOLOAD=0 python -m pytest -q
 ```
 
