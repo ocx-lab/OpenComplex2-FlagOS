@@ -57,7 +57,7 @@ Get **OpenComplex2.5 for Ascend on FlagOS** from [ModelScope](https://modelscope
 
 [Install on 910C](docs/flagos.md) · [Run SP2 inference](docs/flagos.md#predict) · [Reproduce the benchmark](docs/benchmark.md#reproduce)
 
-## SP2 inference performance
+## Inference Performance
 
 Torch-FL with FlagGems completed all 115 predictions in **60.14 minutes**.
 Across both workloads, its throughput was **14.04% higher than H100 with

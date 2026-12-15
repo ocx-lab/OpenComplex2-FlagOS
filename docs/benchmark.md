@@ -2,7 +2,7 @@
 
 ## Measured results
 
-The [README throughput table](../README.md#sp2-inference-performance) uses
+The [README throughput table](../README.md#inference-performance) uses
 one warmed run per workload and implementation. Each run used one eight-card
 node. Elapsed time covers all groups from the common start signal through
 the final synchronized PDB write. The total adds the two wall times.
