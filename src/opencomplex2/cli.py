@@ -12,7 +12,6 @@ from .inputs import DNA, RNA, Complex, Ligand, Protein, load_chains
 from .options import (
     DEFAULT_CACHE_SUBDIR,
     DEFAULT_CHECKPOINT,
-    DEFAULT_COMPILE,
     DEFAULT_DEVICE,
     DEFAULT_SAMPLES,
     DEFAULT_SEED,
@@ -282,8 +281,6 @@ def _run(args: argparse.Namespace, target: Complex, options: InferenceOptions) -
             pair=args.msa_pair,
         )
         target = search.complete(target)
-    if args.compile is None:
-        args.compile = False if args.device.partition(":")[0] == "flagos" else DEFAULT_COMPILE
     model = load_model(args.ckpt, device=args.device, compile=args.compile, sp_size=args.sp_size)
     if model.is_master:
         args.out_dir.mkdir(parents=True, exist_ok=True)

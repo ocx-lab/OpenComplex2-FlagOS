@@ -61,7 +61,7 @@ def test_defaults_and_overwrite(loader, capsys):
     cli.main(["--protein", "G"])
 
     assert loader.call_args.args[0].name == "oc2_params.pt"
-    assert loader.call_args.kwargs == {"device": "cuda", "compile": True, "sp_size": 1}
+    assert loader.call_args.kwargs == {"device": "cuda", "compile": None, "sp_size": 1}
     loader.return_value.sample.assert_called_once_with(
         oc2.Complex([oc2.Protein("G")]),
         num_samples=1,

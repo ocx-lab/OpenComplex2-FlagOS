@@ -52,14 +52,15 @@ def test_indexed_cann_stream_replays_per_rank():
     assert draw(5, 0) == (seed, feature)
 
 
-def test_device_selects_precompiled_kernels(tmp_path):
+def test_cli_leaves_compile_default_to_loader(tmp_path):
     with patch("opencomplex2.model.load_model") as loader:
         cli.main(["--device", "flagos:3", "--protein", "AG", "--out-dir", str(tmp_path)])
-        assert loader.call_args.kwargs == {"device": "flagos:3", "compile": False, "sp_size": 1}
-    checkpoint = tmp_path / "dummy.pt"
-    checkpoint.touch()
+        assert loader.call_args.kwargs == {"device": "flagos:3", "compile": None, "sp_size": 1}
+
+
+def test_flagos_rejects_explicit_compile():
     with pytest.raises(ValueError, match="precompiled"):
-        load_model(checkpoint, device="flagos", compile=True)
+        load_model(device="flagos", compile=True)
 
 
 @patch("torch.accelerator.device_index", create=True)
