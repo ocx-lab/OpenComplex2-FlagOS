@@ -42,6 +42,8 @@ one structure.
 | Build per-sample features | [chemistry](src/opencomplex2/chemistry.py), [features](src/opencomplex2/features.py) | [test_features](tests/test_features.py) |
 | Sample relative geometry | [network](src/opencomplex2/network.py), [diffusion](src/opencomplex2/diffusion.py), [parallel](src/opencomplex2/parallel.py) | [test_network](tests/test_network.py) |
 | Reconstruct coordinates and export mmCIF | [solver](src/opencomplex2/solver.py), [_atoms](src/opencomplex2/_atoms.py), [prediction](src/opencomplex2/prediction.py), [mmcif](src/opencomplex2/mmcif.py) | [test_prediction](tests/test_prediction.py), [test_mmcif](tests/test_mmcif.py) |
+| Run on Ascend 910C | [ascend](src/opencomplex2/ascend/), [build and environment scripts](tools/ascend/) | [test_flagos](tests/test_flagos.py) |
+| Reproduce the [SP2 evaluation](docs/benchmark.md) | [benchmark tools](tools/benchmark/) | [test_benchmark](tests/test_benchmark.py) |
 
 ## Check a local checkpoint
 
@@ -65,28 +67,6 @@ before proposing a numerical tolerance.
 For Ascend, follow the [SP2 wheel check](docs/flagos.md#check-the-installation).
 Run `python tools/benchmark/throughput.py` to verify the archived results
 and print the README table without a checkpoint or accelerator.
-
-## Where to start
-
-* [model.py](src/opencomplex2/model.py) validates requests before the first
-  iteration. Each step builds features, samples relative geometry and reconstructs
-  one structure before returning control.
-* [inputs.py](src/opencomplex2/inputs.py), [msa.py](src/opencomplex2/msa.py)
-  and [features.py](src/opencomplex2/features.py) keep immutable inputs, parsed
-  alignments and sample-specific tensors separate.
-* [network.py](src/opencomplex2/network.py) defines the checkpoint layout.
-  [diffusion.py](src/opencomplex2/diffusion.py) updates ordered pair tiles and
-  [parallel.py](src/opencomplex2/parallel.py) implements their communication.
-* [solver.py](src/opencomplex2/solver.py) fits atom coordinates with gradients.
-* [ascend/](src/opencomplex2/ascend/) contains Torch-FL integration, FlagCX
-  collectives, AscendC sources and the distributed solver. The build and
-  environment scripts live in [tools/ascend/](tools/ascend/).
-* [tools/benchmark/](tools/benchmark/) runs the [SP2 evaluation](docs/benchmark.md),
-  scores predictions and checks them against archived results.
-  [prediction.py](src/opencomplex2/prediction.py) keeps only CPU results.
-  [mmcif.py](src/opencomplex2/mmcif.py) generates the same rows for in-memory
-  text and streamed file output.
-
 
 The [Apache License 2.0](LICENSE) covers the code in this repository.
 Model weights and external databases are distributed separately.

@@ -98,7 +98,8 @@ the wheel provider. The kernel launchers use Torch-FL's active ACL stream.
 
 ## Predict
 
-Set `OC2_CHECKPOINT` to the separately distributed BF16 `oc2_params.pt`.
+[Download the BF16 checkpoint](../README.md#download-the-weights) and set
+`OC2_CHECKPOINT` to the local path of `oc2_params.pt`.
 The checkpoint used for evaluation has SHA-256
 `6ab328216647e38d1370e3d73d7997d3f481657de6a3220a5f9388a1a1f087a3`.
 Run the following commands from the checkout. Relative A3M paths in chain

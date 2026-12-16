@@ -100,6 +100,7 @@ to rebuild the table from the archived measurements.
 > **Model weights:** Inference requires the OpenComplex2 v2.5 checkpoint
 > (`oc2_params.pt`) hosted on Hugging Face at
 > [`ocxlabs/OpenComplex2`](https://huggingface.co/ocxlabs/OpenComplex2).
+> [Get access to the weights](#download-the-weights) before running a prediction.
 > You can install the package and inspect `oc2 --help` without the checkpoint.
 
 ### Ascend 910C
@@ -122,10 +123,14 @@ concurrently on a full node.
 
 ### Install for CPU or CUDA
 
-OC2 requires **Python 3.10+** and **PyTorch 2.6+** (2.10 recommended). From the
-repository root, create and activate a virtual environment:
+OC2 requires **Python 3.10+** and **PyTorch 2.6+** (2.10 recommended).
+For CPU or CUDA, you can use the upstream
+[OpenComplex2 v2.5.0 release](https://github.com/ocx-lab/OpenComplex2/releases/tag/v2.5.0).
+If you already have a checkout, start at the `python -m venv` step in its root.
 
 ```sh
+git clone --branch v2.5.0 --depth 1 https://github.com/ocx-lab/OpenComplex2.git
+cd OpenComplex2
 python -m venv .venv
 source .venv/bin/activate
 ```
@@ -139,15 +144,30 @@ oc2 --version
 oc2 --help
 ```
 
-Download `oc2_params.pt` from [`ocxlabs/OpenComplex2`](https://huggingface.co/ocxlabs/OpenComplex2)
-into the repository root to run the examples below (via the Hugging Face web interface
-or `hf download ocxlabs/OpenComplex2 oc2_params.pt --local-dir .`). At runtime, OC2
-operates entirely offline and never downloads weights automatically or transmits
-sequences to external services.
+### Download the weights
 
-You can set `OC2_CHECKPOINT` to the local weights path once per session. Both
-`oc2.load_model()` and the CLI use this value when you omit the checkpoint path.
-An explicit path takes precedence.
+Sign in to [`ocxlabs/OpenComplex2`](https://huggingface.co/ocxlabs/OpenComplex2)
+in a browser and accept the access conditions. Approval is automatic. Download
+`oc2_params.pt` from **Files and versions** into the repository root, or run
+the following commands there with a read token from the same account.
+
+```sh
+python -m pip install -U huggingface_hub
+hf auth login
+hf download ocxlabs/OpenComplex2 oc2_params.pt --revision f2da44a0d68508f808a2ff93343a5b39c95e4597 --local-dir .
+```
+
+If you get HTTP 401, check that `hf auth whoami` shows the account that accepted
+the conditions and that its token can read this gated model. Inference runs
+offline. OC2 never downloads weights automatically or transmits sequences to
+external services.
+
+For either download method, set the path once per shell session. Both
+`oc2.load_model()` and the CLI use it unless you supply an explicit path.
+
+```sh
+export OC2_CHECKPOINT="$PWD/oc2_params.pt"
+```
 
 <details>
 <summary>Verify checkpoint SHA-256</summary>
