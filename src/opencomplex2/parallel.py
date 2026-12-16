@@ -65,8 +65,7 @@ class PairGrid:
                 return cast(_FlagOSMesh, self.mesh).transpose_pair.exchange(z).transpose(0, 1)
             other = torch.empty_like(z)
             ops = [dist.P2POp(dist.isend, z, self.peer), dist.P2POp(dist.irecv, other, self.peer)]
-            requests = dist.batch_isend_irecv(ops)
-            for req in requests:
+            for req in dist.batch_isend_irecv(ops):
                 req.wait()
             z = other
         return z.transpose(0, 1)

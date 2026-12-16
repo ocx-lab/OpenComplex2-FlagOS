@@ -103,10 +103,10 @@ def load_model(
     flagos = str(device).partition(":")[0] == "flagos"
     if compile is None:
         compile = False if flagos else DEFAULT_COMPILE
-    if flagos and compile:
-        raise ValueError("FlagOS uses precompiled AscendC kernels. Disable torch.compile.")
     if not isinstance(compile, bool):
         raise TypeError("compile must be a boolean")
+    if flagos and compile:
+        raise ValueError("FlagOS uses precompiled AscendC kernels. Disable torch.compile.")
     path, backend = check_model_inputs(
         default_checkpoint() if ckpt is None else ckpt, device=device, sp_size=sp_size
     )

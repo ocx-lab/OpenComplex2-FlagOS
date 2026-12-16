@@ -80,6 +80,12 @@ def test_cli_leaves_compile_default_to_loader(tmp_path):
         assert loader.call_args.kwargs == {"device": "flagos:3", "compile": None, "sp_size": 1}
 
 
+@pytest.mark.parametrize("value", [1, "false", torch.tensor([0, 1])])
+def test_flagos_checks_compile_type_before_backend_support(value):
+    with pytest.raises(TypeError, match="compile must be a boolean"):
+        load_model(device="flagos", compile=value)
+
+
 def test_flagos_rejects_explicit_compile():
     with pytest.raises(ValueError, match="precompiled"):
         load_model(device="flagos", compile=True)

@@ -172,7 +172,8 @@ def _finite_tile(values: torch.Tensor) -> torch.Tensor:
     if values.device.type == "flagos":
         from .ascend._native import all_true
 
-        # Limit scratch space and use Torch-FL reductions on the current stream.
+        # FlagGems 5.4 on 910C can overflow the on-chip buffer when compiling
+        # aminmax for a large tile (e.g. 725 x 725 x 32 x 4). Bound scratch space.
         blocks = values.flatten().split(2**22)
         return all_true(torch.stack([all_true(torch.isfinite(block)) for block in blocks]))
     low, high = torch.aminmax(values)

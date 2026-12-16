@@ -167,13 +167,16 @@ def _parser() -> argparse.ArgumentParser:
         type=int,
         metavar="N",
         default=defaults.chunk_size,
-        help="Tile width in tokens (dense through 512, then 256).",
+        help=(
+            "Tile width in tokens (dense through 512, then 256). "
+            "FlagOS fused attention still uses the whole local tile."
+        ),
     )
     runtime.add_argument(
         "--online-qkv",
         action="store_true",
         default=defaults.online_qkv,
-        help="Recompute projections per tile. Requires --chunk-size.",
+        help="Recompute projections per tile. Requires --chunk-size. Unavailable on FlagOS.",
     )
     runtime.add_argument(
         "--sp-size",
